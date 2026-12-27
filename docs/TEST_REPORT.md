@@ -29,7 +29,7 @@ All results below come from the [thorough run](https://github.com/Masterfloh/car
 
 - **Unit tests:** LRC formats, broken and random input, Unicode; clock with delay, drift, seeks, repeats and late answers; exact entry times, merged lines, entry limit; matching of remixes, live versions, features and remasters; settings, cache, tokens; finding renamed App Groups and Keychain groups.
 - **Integration tests against fake servers:** login, renewal and rotation of tokens; HTTP 400, 401, 403, 404, 429, 500 and 503; broken data, no network and its return; ads, podcasts, local files, private sessions, nothing playing; the widget fetching for itself and with a pairing code.
-- **Simulated drives:** up to 3 hours and 45 songs per seed in one-second steps, with skips, pauses, seeks, tunnels and phone calls. Whenever a step can be judged, both the app's line and the line from the widget's schedule must match the song. For 20 seconds after each disturbance, and in tunnels and calls, nothing is judged. That leaves a bit more than half of all steps. Rate limits, number of reloads and memory are checked too.
+- **Simulated drives:** up to 3 hours and 45 songs per seed in one-second steps, with skips, pauses, seeks, tunnels and phone calls. Whenever a step can be judged, both the app's line and the line from the widget's schedule must match the song. For 20 seconds after each disturbance, and in tunnels and calls, nothing is judged. That leaves 1.55 million of 2.85 million steps (54 %). Rate limits, number of reloads and memory are checked too.
 - **UI tests:** first launch, demo, settings after a restart, login with a fake server, wrong Client ID, self-test and report.
 - **Rendered cards:** all layouts and states, light, dark and on a bright wallpaper, ten kinds of text. All overview images were looked at by eye.
 - **IPA:** arm64, exactly one widget extension, matching bundle IDs and versions, iPhone only, intended entitlements, no CarPlay or push entitlements, no test code, no Client ID.
@@ -46,7 +46,7 @@ All results below come from the [thorough run](https://github.com/Masterfloh/car
 
 Bugs in the logic have a regression test. Three fixes have none, because no simulator can reproduce them or the check is part of packaging: the clock during sleep, cleaning up after iOS ended the app, and the iPhone-only setting (checked in every IPA).
 
-**One unstable test:** in one run the simulator did not deliver a screenshot in time, on an overloaded machine. The automatic video recording of all UI tests is now off. No test was removed or repeated until it passed.
+**Two unstable tests:** the self-test check looked for a "Copied" message that vanished after two seconds. The confirmation now stays on screen. And in one run the simulator did not deliver a screenshot in time, on an overloaded machine. The automatic video recording of all UI tests is now off. No test was removed or repeated until it passed.
 
 ## What could not be tested
 
