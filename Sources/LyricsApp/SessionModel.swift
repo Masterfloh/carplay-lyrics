@@ -25,12 +25,21 @@ struct CheckResult: Identifiable {
     var liveStatus = "Not started"
     var events: [String] = []
     var errorMessage: String?
+    var connecting = false
     private let audio = SilentAudio()
     private let live = LiveController()
     private var loop: Task<Void, Never>?
     private var lastBeat = Date.distantPast
     private var sessionStart = Date()
     private var lastPlayback = Date()
+    private var engine: SessionEngine?
+    private var pollTask: Task<Void, Never>?
+    private var observedReload = -1
+    private var observedStorage = -1
+    private let login = SpotifyLogin()
+    private let http: any HTTPTransport = URLSessionTransport()
+    private var configuredClientID = ""
+    private var tokens: TokenManager?
     init() {
         audio.event = { [weak self] in self?.log($0) }
         audio.carDisconnected = { [weak self] in Task { await self?.stop() } }
@@ -41,12 +50,39 @@ struct CheckResult: Identifiable {
         settings = await SharedStorage.shared.loadSettings()
         sharing = await SharedStorage.shared.resolution.description
         tokenStatus = (try? await SharedStorage.shared.read("tokens")) == nil ? "No saved login" : "Saved in Keychain"
+        configureTokens()
+    }
+    private func configureTokens() {
+        if tokens == nil || configuredClientID != settings.clientID {
+            configuredClientID = settings.clientID
+            tokens = TokenManager(clientID: settings.clientID, store: SharedStorage.shared, http: http)
+        }
+    }
+    func connectSpotify() async {
+        guard !connecting else { return }
+        connecting = true; defer { connecting = false }
+        await saveSettings(); configureTokens()
+        guard let tokens else { return }
+        do {
+            try await login.connect(using: tokens, clientID: settings.clientID)
+            tokenStatus = "Saved in Keychain"; spotifyStatus = "Authorized · start a session"
+        } catch { errorMessage = "Spotify login did not complete. Check the Client ID and registered redirect URI." }
+    }
+    func disconnectSpotify() async {
+        await stop()
+        do { try await tokens?.logout(); tokenStatus = "No saved login"; spotifyStatus = "Disconnected" }
+        catch { errorMessage = "Could not clear saved login" }
     }
     func saveSettings() async {
         settings = settings.validated()
         do { try await SharedStorage.shared.write(JSONEncoder().encode(settings), for: "settings") }
         catch { errorMessage = "Settings could not be saved" }
         song.settings = settings
+        if configuredClientID != settings.clientID, isRunning, !isDemo {
+            await stop(); errorMessage = "Client ID changed. Connect Spotify, then start a new session."
+        }
+        configureTokens()
+        await engine?.updateSettings(settings)
         if !settings.liveActivity { await live.stop() }
         else if isRunning { live.start(song: song) }
         if !settings.backgroundAudio { audio.stop() }
@@ -58,6 +94,13 @@ struct CheckResult: Identifiable {
         await load()
         isDemo = demo; isRunning = true; now = .now; sessionStart = now; lastPlayback = now
         song = demo ? .demo(at: now, settings: settings) : SongSnapshot(status: .loginNeeded, settings: settings)
+        if !demo, let tokens {
+            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LyricsCache")
+            let repository = LyricsRepository(store: DirectoryStore(directory: directory), client: LRCLIBClient(http: http))
+            engine = SessionEngine(settings: settings, tokens: tokens, lyrics: repository, http: http, store: SharedStorage.shared)
+            observedReload = -1; observedStorage = -1
+            await engine?.start()
+        }
         if settings.backgroundAudio { do { try audio.start() } catch { log("Audio start failed; foreground and timeline remain available") } }
         live.start(song: song); liveStatus = live.status
         await persistAndReload(reason: demo ? "Demo started" : "Session started")
@@ -70,7 +113,9 @@ struct CheckResult: Identifiable {
         }
     }
     func stop() async {
-        loop?.cancel(); loop = nil; isRunning = false; audio.stop(); await live.stop(); liveStatus = live.status
+        loop?.cancel(); loop = nil; pollTask?.cancel(); pollTask = nil
+        await engine?.stop(); engine = nil
+        isRunning = false; audio.stop(); await live.stop(); liveStatus = live.status
         song = SongSnapshot(status: .stopped, settings: settings)
         await persistAndReload(reason: "Session stopped")
     }
@@ -79,6 +124,23 @@ struct CheckResult: Identifiable {
         if isDemo {
             lastPlayback = now
             if let end = song.endDate, now >= end { song = .demo(at: now, settings: settings); await persistAndReload(reason: "Demo repeated") }
+        } else if let engine {
+            let view = await engine.view()
+            song = view.song; spotifyStatus = view.diagnostic
+            if let confirmed = view.confirmedPlaybackAt { lastPlayback = confirmed }
+            if observedReload != view.reloadRevision {
+                observedReload = view.reloadRevision; observedStorage = view.storageRevision
+                await persistAndReload(reason: "Playback or lyrics changed")
+            } else if observedStorage != view.storageRevision {
+                observedStorage = view.storageRevision
+                do { try await SharedStorage.shared.saveSnapshot(song) } catch { log("Could not refresh shared playback anchor") }
+            }
+            if pollTask == nil, now >= view.nextPoll {
+                pollTask = Task { [weak self] in
+                    await engine.poll()
+                    self?.pollTask = nil
+                }
+            }
         }
         if now.timeIntervalSince(lastPlayback) >= 600 { log("Idle timeout"); await stop(); return }
         await live.update(song: song, now: now); liveStatus = live.status

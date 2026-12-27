@@ -60,6 +60,10 @@ struct SettingsView: View {
                 TextField("Client ID", text: $model.settings.clientID).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("client-id")
                 Text("Redirect URI: carplay-lyrics-auth://callback").font(.caption).textSelection(.enabled)
                 Text(model.tokenStatus)
+                Button(model.connecting ? "Connecting…" : "Connect Spotify") { Task { await model.connectSpotify() } }
+                    .disabled(model.connecting || model.settings.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("connect-spotify")
+                Button("Disconnect Spotify", role: .destructive) { Task { await model.disconnectSpotify() } }
             }
             Section("Timing") {
                 Slider(value: $model.settings.offset, in: -3...3, step: 0.1) { Text("Lyrics offset") }

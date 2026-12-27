@@ -29,7 +29,7 @@ struct Provider: AppIntentTimelineProvider {
             let start = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 900) * 900)
             song = .demo(at: start)
         } else {
-            song = await SharedStorage.shared.loadSnapshot() ?? SongSnapshot(status: .sharingUnavailable)
+            song = await WidgetFetch.refreshIfNeeded(SharedStorage.shared.loadSnapshot(), now: now)
         }
         let acknowledgement = "\(song.generation.uuidString)|provider requested \(now.ISO8601Format())"
         try? await SharedStorage.shared.write(Data(acknowledgement.utf8), for: "widget-ack")
