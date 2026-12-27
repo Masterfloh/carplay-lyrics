@@ -43,7 +43,7 @@ jobs:
           count=1
           if [ "$THOROUGH" = true ]; then count=3; fi
           for iteration in $(seq 1 "$count"); do
-            xcodebuild test -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build/simulator -resultBundlePath "artifacts/Tests-$iteration.xcresult" -enableCodeCoverage YES CODE_SIGNING_ALLOWED=NO > "artifacts/tests-$iteration.log" 2>&1 || { tail -100 "artifacts/tests-$iteration.log"; exit 1; }
+            xcodebuild test -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build/simulator -resultBundlePath "artifacts/Tests-$iteration.xcresult" -enableCodeCoverage YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- > "artifacts/tests-$iteration.log" 2>&1 || { tail -100 "artifacts/tests-$iteration.log"; exit 1; }
           done
       - name: Export coverage and screenshots
         if: always()

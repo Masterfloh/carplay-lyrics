@@ -28,8 +28,12 @@ import LyricsCore
         guard now.timeIntervalSince(startedAt) < 8 * 3600 else { await stop(); status = "Eight-hour limit reached"; return }
         let state = state(for: song, at: now)
         guard state != lastState || now.timeIntervalSince(lastUpdate) >= 20 else { return }
-        await activity.update(ActivityContent(state: state, staleDate: now.addingTimeInterval(30)))
+        await Self.push(ActivityContent(state: state, staleDate: now.addingTimeInterval(30)), to: activity.id)
         lastState = state; lastUpdate = now
+    }
+    /// `Activity` is not Sendable, so look it up off the main actor instead of sending our reference.
+    private nonisolated static func push(_ content: ActivityContent<LyricsActivity.ContentState>, to id: String) async {
+        for activity in Activity<LyricsActivity>.activities where activity.id == id { await activity.update(content) }
     }
     func stop() async {
         for item in Activity<LyricsActivity>.activities { await item.end(nil, dismissalPolicy: .immediate) }
