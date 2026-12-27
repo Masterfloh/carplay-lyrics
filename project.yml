@@ -120,6 +120,9 @@ schemes:
         LyricsCore: all
     test:
       gatherCoverageData: true
+      # Recording a video of every test overloads the build machine until screenshots time out.
+      captureScreenshotsAutomatically: false
+      preferredScreenCaptureFormat: screenshots
       targets: [LyricsCoreTests, LyricsSnapshotTests, LyricsUITests]
   LyricsCore:
     build:
