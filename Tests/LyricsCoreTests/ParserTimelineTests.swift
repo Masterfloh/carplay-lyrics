@@ -12,7 +12,7 @@ final class ParserTimelineTests: XCTestCase {
     func testEmptyBrokenDuplicateAndLong() {
         XCTAssertTrue(LRCParser.parse("").isEmpty)
         XCTAssertTrue(LRCParser.parse("[00:99.1]bad\n[foo]bad").isEmpty)
-        XCTAssertEqual(LRCParser.parse("[00:00]A\n[00:00]B\n[00:00]B").first?.text, "A / B / B")
+        XCTAssertEqual(LRCParser.parse("[00:00]A\n[00:00]B\n[00:00]B").first?.text, "A / B")
         XCTAssertEqual(LRCParser.parse("[1000:00.001]Long").first?.time, 60_000.001)
         XCTAssertNil(LRCParser.index(in: [], at: 1))
         XCTAssertNil(LRCParser.index(in: [LyricLine(time: 0, text: "A")], at: .nan))

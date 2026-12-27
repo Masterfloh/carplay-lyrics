@@ -28,12 +28,13 @@ public enum LRCParser {
         result.sort { $0.line.time == $1.line.time ? $0.order < $1.order : $0.line.time < $1.line.time }
         // Equal timestamps: combine nonempty translations deterministically; preserve a blank interval.
         var merged: [LyricLine] = []
+        var textsAtTimestamp: Set<String> = []
         for value in result {
             if let last = merged.last, last.time == value.line.time {
-                if !value.line.text.isEmpty, value.line.text != last.text {
+                if !value.line.text.isEmpty, textsAtTimestamp.insert(value.line.text).inserted {
                     merged[merged.count - 1].text = last.text.isEmpty ? value.line.text : last.text + " / " + value.line.text
                 }
-            } else { merged.append(value.line) }
+            } else { merged.append(value.line); textsAtTimestamp = [value.line.text] }
         }
         return merged
     }
