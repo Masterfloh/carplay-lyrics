@@ -10,6 +10,8 @@ public struct EngineView: Sendable {
     public var nextPoll: Date
     public var needsLyrics: Bool
     public var confirmedPlaybackAt: Date?
+    /// Spotify currently gives no answer (tunnel, outage, limit), so silence from it says nothing about the music.
+    public var unanswered = false
 }
 
 /// Owns polling and the authoritative playback state. Playback and lyrics are fetched independently, so a slow or
@@ -73,7 +75,7 @@ public actor SessionEngine {
 
     public func view() -> EngineView {
         EngineView(song: snapshot(), reloadRevision: reloadRevision, storageRevision: storageRevision, diagnostic: diagnostic,
-                   nextPoll: policy.nextPoll, needsLyrics: needsLyrics, confirmedPlaybackAt: confirmedPlaybackAt)
+                   nextPoll: policy.nextPoll, needsLyrics: needsLyrics, confirmedPlaybackAt: confirmedPlaybackAt, unanswered: running && policy.failures > 0)
     }
 
     public func poll() async {

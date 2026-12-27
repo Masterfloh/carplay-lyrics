@@ -185,6 +185,8 @@ import LyricsCore
             view = await engine.view()
             guard engine === self.engine else { return nil }
             if let confirmed = view.confirmedPlaybackAt { monitor.confirmPlayback(at: confirmed) }
+            // While Spotify cannot be asked, audio from another app is the best sign that the music goes on.
+            if view.unanswered, playing { monitor.confirmPlayback(at: now) }
             spotifyStatus = view.diagnostic
             if view.storageRevision != seenStorage { seenStorage = view.storageRevision; song = view.song }
             if gate.shouldReload(view, now: now) { await publish(view.song.track?.title == nil ? view.song.status.message : "Song, position or lyrics changed") }

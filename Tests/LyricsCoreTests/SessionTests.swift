@@ -117,6 +117,19 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         var settings = Settings(); settings.offset = -2; await engine.updateSettings(settings)
         let updated = await engine.view(); XCTAssertEqual(updated.song.settings.offset, -2); XCTAssertGreaterThan(updated.reloadRevision, view.reloadRevision)
     }
+    /// The app then judges by whether the phone plays audio, instead of ending the session as idle.
+    func testNoAnswerIsNotTheSameAsNoMusic() async throws {
+        let http = RouteHTTP(), time = ManualTime(), store = try await Fixture.store(), engine = Fixture.engine(http, store, time)
+        await engine.start(); var view = await engine.view(); XCTAssertFalse(view.unanswered)
+        await http.set(Fixture.spotify, .failure(.offline)); await engine.poll()
+        view = await engine.view(); XCTAssertTrue(view.unanswered)
+        time.advance(20); await http.set(Fixture.spotify, .success(.init(status: 204))); await engine.poll()
+        view = await engine.view(); XCTAssertFalse(view.unanswered, "Spotify said that nothing plays")
+        time.advance(20); await http.set(Fixture.spotify, .success(.init(status: 429, headers: ["Retry-After": "3000"]))); await engine.poll()
+        view = await engine.view(); XCTAssertTrue(view.unanswered)
+        await engine.stop(); await engine.start()
+        view = await engine.view(); XCTAssertTrue(view.unanswered, "The limit survives a restart")
+    }
     func testLyricsFailureNeverSlowsPlaybackPolling() async throws {
         let http = RouteHTTP(), time = ManualTime()
         await http.set(Fixture.spotify, Fixture.playing(at: 10))
