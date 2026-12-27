@@ -4,9 +4,13 @@
 
 - User approved: English throughout, MIT, public `carplay-lyrics`, zero spend.
 - Workspace was empty. Portable GitHub CLI installed and checksum checked at `%LOCALAPPDATA%\CarPlayLyrics\tools\gh\bin\gh.exe`.
-- Authentication check still reports no GitHub login despite user completing login. No remote repository has been inspected or changed. Remote identity must be obtained using `gh api user --jq .login`; never guess the owner.
-- Phase 0 research underway. Spotify setup guide is ready.
-- No Swift code, builds, tests, IPA or releases yet.
+- Authentication completed through a fresh device login. `gh api user` confirmed Masterfloh (75501076). Inspected public `Masterfloh/carplay-lyrics`: empty, no existing work. Initialized and pushed scaffold commit f58cd32.
+- Phase 0 research complete; Spotify setup guide delivered. User created a Personal-tier application. No Client Secret is used or stored.
+- Swift 6.2.3 installed under WSL Ubuntu at `/opt/carplay-swift/usr/bin/swift`. Five initial core tests pass, including 600 seeded parser inputs. iOS build/snapshots/IPA remain pending CI.
+- Risk-first scaffold includes demo mode, timeline, widgets/activity, Shortcuts intents, shared-storage probes, silent audio, self-test and workflow. Real API/session integration follows next.
+- First CI run 52138472191 failed iOS compilation because LiveController lacked an explicit Foundation import; fixed. Linux fast tests passed in CI. No IPA yet.
+- Core expanded to 21 passing local tests: timing, matching, OAuth callbacks, token rotation, API errors, storage/cache. Duplicate timestamps regression was observed failing (A / B / B), then fixed to deduplicate (A / B).
+- Added real Spotify/lyrics session engine, native PKCE login, provider-side fetching with stale-write checks. Awaiting iOS compilation of these additions.
 
 ## Resume instructions
 
@@ -18,6 +22,4 @@
 
 ## Blocking conditions
 
-- GitHub account is not visible to CLI: cloud builds and releases cannot run until authentication is accessible.
-- Windows has no Xcode/Swift toolchain currently. iOS compilation must run on GitHub macOS.
-
+- No current account blocker. iOS compilation must run on GitHub macOS; Windows/WSL can test shared logic only.
