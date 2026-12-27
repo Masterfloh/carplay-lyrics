@@ -1,25 +1,26 @@
 # Progress
 
-## Current state — 2026-12-27
+For whoever continues this work. Results are in [TEST_REPORT.md](TEST_REPORT.md), reasons in [DECISIONS.md](DECISIONS.md).
 
-- User approved: English throughout, MIT, public `carplay-lyrics`, zero spend.
-- Workspace was empty. Portable GitHub CLI installed and checksum checked at `%LOCALAPPDATA%\CarPlayLyrics\tools\gh\bin\gh.exe`.
-- Authentication completed through a fresh device login. `gh api user` confirmed Masterfloh (75501076). Inspected public `Masterfloh/carplay-lyrics`: empty, no existing work. Initialized and pushed scaffold commit f58cd32.
-- Phase 0 research complete; Spotify setup guide delivered. User created a Personal-tier application. No Client Secret is used or stored.
-- Swift 6.2.3 installed under WSL Ubuntu at `/opt/carplay-swift/usr/bin/swift`. Five initial core tests pass, including 600 seeded parser inputs. iOS build/snapshots/IPA remain pending CI.
-- Risk-first scaffold includes demo mode, timeline, widgets/activity, Shortcuts intents, shared-storage probes, silent audio, self-test and workflow. Real API/session integration follows next.
-- First CI run 52138472191 failed iOS compilation because LiveController lacked an explicit Foundation import; fixed. Linux fast tests passed in CI. No IPA yet.
-- Core expanded to 21 passing local tests: timing, matching, OAuth callbacks, token rotation, API errors, storage/cache. Duplicate timestamps regression was observed failing (A / B / B), then fixed to deduplicate (A / B).
-- Added real Spotify/lyrics session engine, native PKCE login, provider-side fetching with stale-write checks. Awaiting iOS compilation of these additions.
+## State on 2026-12-27
 
-## Resume instructions
+- All phases of the brief are implemented: research, core logic, Spotify and LRCLIB, widget, Live Activity, automations, self-test, diagnostics, documentation.
+- Two complete review rounds changed the code; the findings are listed in the test report.
+- Nothing has been confirmed on the iPhone or in the car. The next input is the user's report from [DEVICE_TESTS.md](DEVICE_TESTS.md).
 
-1. Read this file, DECISIONS.md, RESEARCH.md and git status before editing.
-2. Recheck GitHub authentication. Inspect remote `carplay-lyrics` before creating/pushing; preserve existing work.
-3. Complete primary-source and reference-project research before app code.
-4. Follow requested risk-first implementation, core/integration tests, UI/automation, hardening, releases.
-5. Keep measured results separate from intended CI checks and physical-device tests.
+## How to work on it
 
-## Blocking conditions
+- Logic tests run on Linux or in WSL with `swift test`. Everything else needs the workflow `.github/workflows/ios.yml`, which starts with every push to `main` except for documentation.
+- Before a release, start the workflow by hand with `thorough` on: three complete runs, Address and Thread Sanitizer, 300 more simulated drives.
+- The simulator job uploads all rendered cards. Look at them after every change to `Sources/SharedUI`.
+- A release is made from the `ipa` artifact of a green run. Set `MARKETING_VERSION` in `project.yml` first.
 
-- No current account blocker. iOS compilation must run on GitHub macOS; Windows/WSL can test shared logic only.
+## If a device test fails
+
+| Result | Next step |
+| --- | --- |
+| The widget skips lines | Try 3 and 5 s as minimum. If that helps, change `Settings.defaultLineDuration`. |
+| The widget only changes with the song | CarPlay does not advance timelines fast enough. Then the Live Activity is the better display. |
+| Gaps in the background log | Compare with location updates, which other projects use to stay alive (see RESEARCH.md). |
+| Sharing fails with both IPAs | Use the pairing code and look at the groups in the report. |
+| Many rate limits | Raise `PollPolicy.playingInterval`. |

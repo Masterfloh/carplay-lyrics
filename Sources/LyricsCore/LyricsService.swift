@@ -121,7 +121,7 @@ public actor LyricsRepository {
     public var count: Int { entries?.count ?? 0 }
     public func lookup(_ track: Track, now: Date) async throws -> LyricsResult {
         if entries == nil {
-            let data = try await store.read("lyrics-cache")
+            let data = (try? await store.read("lyrics-cache")) ?? nil
             entries = data.flatMap { try? JSONDecoder().decode([Cached].self, from: $0) } ?? []
         }
         entries?.removeAll { $0.expires <= now }
@@ -140,7 +140,8 @@ public actor LyricsRepository {
         if let count = entries?.count, count > 40 { entries?.removeLast(count - 40) }
         // Bound both record count and encoded size; oversized results remain usable for this song only.
         while let values = entries, try JSONEncoder().encode(values).count > 1_500_000, !values.isEmpty { entries?.removeLast() }
-        try await store.write(JSONEncoder().encode(entries ?? []), for: "lyrics-cache")
+        // The cache is a convenience: a full disk must not hide lyrics that were just found.
+        try? await store.write(JSONEncoder().encode(entries ?? []), for: "lyrics-cache")
         return result
     }
 }

@@ -104,6 +104,17 @@ final class LyricsTests: XCTestCase, @unchecked Sendable {
         do { _ = try await negative.lookup(track, now: now.addingTimeInterval(6 * 3600 + 2)); XCTFail("Expected cached throttle") } catch { XCTAssertTrue(error is APIError) }
         let count = await negativeHTTP.requests.count; XCTAssertEqual(count, 3)
     }
+    func testFullDiskDoesNotHideLyrics() async throws {
+        struct BrokenStore: DataStore {
+            func read(_ key: String) async throws -> Data? { throw CocoaError(.fileReadUnknown) }
+            func write(_ data: Data?, for key: String) async throws { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        let http = RouteHTTP(); await http.set(Fixture.lrclib, Fixture.lyrics())
+        let repository = LyricsRepository(store: BrokenStore(), client: LRCLIBClient(http: http))
+        let track = Track(id: "one", title: "Lantern one", artists: ["Invented"], album: "Drive", duration: 200)
+        let result = try await repository.lookup(track, now: Date(timeIntervalSince1970: 0)); XCTAssertEqual(result.status, .synced)
+        let again = try await repository.lookup(track, now: Date(timeIntervalSince1970: 1)); XCTAssertEqual(again, result)
+    }
     func testCacheStaysBoundedAndSurvivesDamage() async throws {
         let store = MemoryStore()
         await store.write(Data("damaged".utf8), for: "lyrics-cache")

@@ -130,6 +130,11 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         await engine.stop(); await engine.start()
         view = await engine.view(); XCTAssertTrue(view.unanswered, "The limit survives a restart")
     }
+    func testMissingLoginDoesNotKeepTheSessionAlive() async throws {
+        let http = RouteHTTP(), engine = Fixture.engine(http, try await Fixture.store(), ManualTime())
+        await http.set(Fixture.spotify, .success(.init(status: 403))); await engine.start(); await engine.poll()
+        let view = await engine.view(); XCTAssertEqual(view.song.status, .accessDenied); XCTAssertFalse(view.unanswered)
+    }
     func testLyricsFailureNeverSlowsPlaybackPolling() async throws {
         let http = RouteHTTP(), time = ManualTime()
         await http.set(Fixture.spotify, Fixture.playing(at: 10))

@@ -75,7 +75,7 @@ public actor SessionEngine {
 
     public func view() -> EngineView {
         EngineView(song: snapshot(), reloadRevision: reloadRevision, storageRevision: storageRevision, diagnostic: diagnostic,
-                   nextPoll: policy.nextPoll, needsLyrics: needsLyrics, confirmedPlaybackAt: confirmedPlaybackAt, unanswered: running && policy.failures > 0)
+                   nextPoll: policy.nextPoll, needsLyrics: needsLyrics, confirmedPlaybackAt: confirmedPlaybackAt, unanswered: running && policy.failures > 0 && gate != .loginNeeded && gate != .accessDenied)
     }
 
     public func poll() async {
