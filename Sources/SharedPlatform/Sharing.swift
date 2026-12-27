@@ -64,8 +64,9 @@ struct SharingResolution: Sendable {
     var groupID: String?
     var keychainGroup: String?
     var description: String {
-        "App Group: \(groupID ?? "unavailable"); shared Keychain: \(keychainGroup == nil ? "unavailable" : "candidate accessible"). Cross-process proof requires widget acknowledgement."
+        "App Group: \(groupID == nil ? "unavailable" : "works"). Shared Keychain: \(keychainGroup == nil ? "unavailable" : "works")."
     }
+    var available: Bool { container != nil || keychainGroup != nil }
     static func resolve() -> SharingResolution {
         let info = Bundle.main.infoDictionary ?? [:]
         var groups = info["ALTAppGroups"] as? [String] ?? []
@@ -95,8 +96,9 @@ struct SharingResolution: Sendable {
         var candidates: [String] = []
         if let prefix = KeychainStore.teamPrefix() {
             candidates.append(prefix + ".org.carplaylyrics.shared")
-            if let suffix = info["LyricsKeychainSuffix"] as? String { candidates.append(prefix + "." + suffix) }
         }
+        // Simulator builds are signed without a team, so the group has no prefix there.
+        if let suffix = info["LyricsKeychainSuffix"] as? String { candidates.append(suffix) }
         candidates += (profileEntitlements["keychain-access-groups"] as? [String] ?? []).filter {
             !$0.contains("*") && $0.contains("shared")
         }
@@ -113,36 +115,59 @@ struct SharingResolution: Sendable {
     }
 }
 
+/// Storage for the app and the widget. Uses whatever survived re-signing: App Group files, a shared Keychain group,
+/// and as a last resort private storage, so that at least each process on its own keeps working.
 actor SharedStorage: DataStore {
     static let shared = SharedStorage()
-    let resolution = SharingResolution.resolve()
-    private var fallback: KeychainStore { KeychainStore(group: resolution.keychainGroup) }
+    nonisolated let resolution = SharingResolution.resolve()
+    private static let secrets: Set<String> = ["tokens", "widget-tokens", "widget-origin"]
+    private var keychain: KeychainStore { KeychainStore(group: resolution.keychainGroup) }
+    private let privateFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Private")
+
     func read(_ key: String) throws -> Data? {
-        if key == "tokens" { return try fallback.read(key) }
-        if let container = resolution.container {
-            let url = container.appendingPathComponent(key + ".json")
-            if FileManager.default.fileExists(atPath: url.path) { return try Data(contentsOf: url) }
-        }
-        return try fallback.read(key)
+        if Self.secrets.contains(key) { return try keychain.read(key) }
+        if let container = resolution.container, let data = try readFile(key, in: container) { return data }
+        if let data = try? keychain.read(key) { return data }
+        return try readFile(key, in: privateFolder)
     }
-    func write(_ data: Data?, for key: String) throws {
+    func write(_ data: Data?, for key: String) throws { try write(data, for: key, mirror: false) }
+    /// `mirror` also fills the slower Keychain copy, for the case that only one of the two processes got the App Group.
+    func write(_ data: Data?, for key: String, mirror: Bool) throws {
         guard (data?.count ?? 0) <= 524_288 else { throw StorageFailure.tooLarge }
-        if key == "tokens" { try fallback.write(data, key: key); return }
+        if Self.secrets.contains(key) { try keychain.write(data, key: key); return }
         if let container = resolution.container {
-            let url = container.appendingPathComponent(key + ".json")
-            if let data { try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
-            else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            try writeFile(data, key, in: container)
+            if mirror || data == nil { try? keychain.write(data, key: key) }
+            return
         }
-        // Also seed the fallback, so stripping App Groups during a later re-sign remains visible/recoverable.
-        try fallback.write(data, key: key)
+        do { try keychain.write(data, key: key) } catch { try writeFile(data, key, in: privateFolder) }
     }
+    private func readFile(_ key: String, in folder: URL) throws -> Data? {
+        let url = folder.appendingPathComponent(key + ".json")
+        return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+    }
+    private func writeFile(_ data: Data?, _ key: String, in folder: URL) throws {
+        let url = folder.appendingPathComponent(key + ".json")
+        if let data {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // The phone is locked while driving; stricter protection would make the files unreadable.
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+    func saveSnapshot(_ snapshot: SongSnapshot, mirror: Bool) throws { try write(JSONEncoder().encode(snapshot), for: "snapshot", mirror: mirror) }
     func loadSnapshot() -> SongSnapshot? {
         guard let data = try? read("snapshot") else { return nil }
         return try? JSONDecoder().decode(SongSnapshot.self, from: data)
     }
-    func saveSnapshot(_ snapshot: SongSnapshot) throws { try write(JSONEncoder().encode(snapshot), for: "snapshot") }
     func loadSettings() -> Settings {
         guard let data = try? read("settings"), let result = try? JSONDecoder().decode(Settings.self, from: data) else { return Settings() }
         return result.validated()
+    }
+    /// A tap on the widget's refresh button, consumed by the next timeline request.
+    func requestRefresh() { try? write(JSONEncoder().encode(Date()), for: "refresh-request") }
+    func takeRefreshRequest() -> Bool {
+        guard let data = try? read("refresh-request"), let date = try? JSONDecoder().decode(Date.self, from: data) else { return false }
+        try? write(nil, for: "refresh-request")
+        return abs(date.timeIntervalSinceNow) < 30
     }
 }

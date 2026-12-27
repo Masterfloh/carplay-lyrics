@@ -17,6 +17,18 @@ public struct LyricsRecord: Codable, Sendable {
         self.id = id; self.trackName = trackName; self.artistName = artistName; self.albumName = albumName
         self.duration = duration; self.instrumental = instrumental; self.plainLyrics = plainLyrics; self.syncedLyrics = syncedLyrics
     }
+    /// Community data: only the ID is required, so one incomplete record cannot spoil a whole search.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(Int.self, forKey: .id),
+                  trackName: (try? c.decode(String.self, forKey: .trackName)) ?? "",
+                  artistName: (try? c.decode(String.self, forKey: .artistName)) ?? "",
+                  albumName: (try? c.decode(String.self, forKey: .albumName)) ?? "",
+                  duration: (try? c.decode(Double.self, forKey: .duration)) ?? 0,
+                  instrumental: (try? c.decode(Bool.self, forKey: .instrumental)) ?? false,
+                  plainLyrics: try? c.decode(String.self, forKey: .plainLyrics),
+                  syncedLyrics: try? c.decode(String.self, forKey: .syncedLyrics))
+    }
     public var result: LyricsResult {
         if instrumental { return LyricsResult(status: .instrumental, sourceID: id) }
         let lines = LRCParser.parse(syncedLyrics ?? "")
@@ -25,22 +37,38 @@ public struct LyricsRecord: Codable, Sendable {
     }
 }
 public enum LyricsMatcher {
+    /// Removes what Spotify appends without changing the recording: featured artists and remaster notes.
+    public static func searchTitle(_ value: String) -> String {
+        var title = value
+        for pattern in [#"(?i)\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]"#,
+                        #"(?i)\s+(?:feat\.?|ft\.?|featuring)\s+(?:(?!\s-\s).)*"#,
+                        #"(?i)\s*[\(\[](?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?[\)\]]"#,
+                        #"(?i)\s+-\s+(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*$"#] {
+            title = title.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        title = title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? value : title
+    }
     public static func normalized(_ value: String) -> String {
-        let folded = value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-        let noRemaster = folded.replacingOccurrences(of: #"[\(\[\- ]*(?:\d{4}\s*)?remaster(?:ed)?(?:\s*\d{4})?[\)\]]*"#, with: "", options: .regularExpression)
-        let noFeature = noRemaster.replacingOccurrences(of: #"\s*[\(\[]?(?:feat\.?|ft\.?)\s+.*$"#, with: "", options: .regularExpression)
-        return noFeature.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+        let folded = searchTitle(value).folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        let words = folded.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+        // Titles made only of symbols still have to differ from each other.
+        return words.isEmpty ? folded.trimmingCharacters(in: .whitespaces) : words
     }
     public static func score(_ record: LyricsRecord, track: Track, tolerance: Double = 3) -> Double? {
         guard record.duration.isFinite, abs(record.duration - track.duration) <= tolerance,
-              normalized(record.trackName) == normalized(track.title) else { return nil }
+              // "U & I" and "U&I" are the same title, so spacing does not count.
+              normalized(record.trackName).filter({ $0 != " " }) == normalized(track.title).filter({ $0 != " " }) else { return nil }
         let candidate = Set(normalized(record.artistName).split(separator: " ").map(String.init))
         let match = track.artists.contains { artist in
             let words = Set(normalized(artist).split(separator: " ").map(String.init))
             return !words.isEmpty && words.isSubset(of: candidate)
         }
         guard match else { return nil }
-        return 100 - abs(record.duration - track.duration) * 5 + (normalized(record.albumName) == normalized(track.album) ? 10 : 0)
+        // Synced lyrics outweigh everything else: another release of the same recording is more useful than plain text.
+        return 100 - abs(record.duration - track.duration) * 5
+            + (normalized(record.albumName) == normalized(track.album) ? 10 : 0)
+            + (record.syncedLyrics?.isEmpty == false ? 50 : 0)
     }
     public static func best(_ records: [LyricsRecord], track: Track) -> LyricsRecord? {
         var best: LyricsRecord?
@@ -61,15 +89,16 @@ public struct LRCLIBClient: Sendable {
     public func lyrics(for track: Track, now: Date) async throws -> LyricsResult {
         var fields = ["track_name": track.title, "artist_name": track.artists.joined(separator: ", "), "album_name": track.album]
         if (1...3600).contains(track.duration) { fields["duration"] = String(track.duration) }
+        var exact: LyricsRecord?
         do {
-            let response = try await request("get", fields: fields, now: now)
-            let record = try HTTPValidation.decode(LyricsRecord.self, response: response)
-            if LyricsMatcher.score(record, track: track) != nil { return record.result }
-        } catch APIError.notFound { /* Metadata miss is the only service error that warrants a search. */ }
-        fields.removeValue(forKey: "duration"); fields.removeValue(forKey: "album_name")
-        let response = try await request("search", fields: fields, now: now)
-        let candidates = try HTTPValidation.decode([LyricsRecord].self, response: response)
-        return LyricsMatcher.best(candidates, track: track)?.result ?? LyricsResult(status: .notFound)
+            let record = try HTTPValidation.decode(LyricsRecord.self, response: try await request("get", fields: fields, now: now))
+            if LyricsMatcher.score(record, track: track) != nil { exact = record }
+        } catch APIError.notFound { /* Only a metadata miss warrants a search; other errors are reported. */ }
+        if let exact, [.synced, .instrumental].contains(exact.result.status) { return exact.result }
+        // Records name artists differently ("A", "A & B", "A feat. B"), so search only for the main one.
+        let search = ["track_name": LyricsMatcher.searchTitle(track.title), "artist_name": track.artists.first ?? ""]
+        let candidates = try HTTPValidation.decode([LyricsRecord].self, response: try await request("search", fields: search, now: now))
+        return LyricsMatcher.best(candidates + (exact.map { [$0] } ?? []), track: track)?.result ?? LyricsResult(status: .notFound)
     }
     private func request(_ endpoint: String, fields: [String: String], now: Date) async throws -> HTTPResponse {
         var components = URLComponents(string: "https://lrclib.net/api/" + endpoint)!

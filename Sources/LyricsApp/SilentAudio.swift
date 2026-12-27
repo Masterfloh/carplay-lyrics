@@ -1,77 +1,82 @@
 import AVFoundation
 import LyricsCore
 
+/// Plays silence, mixed with other audio, so iOS lets the app keep running. It never sets Now Playing information,
+/// handles no remote commands and does not duck, so Spotify stays in charge of the car's audio controls.
 @MainActor final class SilentAudio: AudioKeepingAlive {
     private var player: AVAudioPlayer?
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [any NSObjectProtocol] = []
     private var wanted = false
-    private var interrupted = false
-    var event: ((String) -> Void)?
-    var carDisconnected: (() -> Void)?
+    private var interruptedAt: Date?
+    private var lastAttempt = Date.distantPast
+    var onEvent: ((String) -> Void)?
+    var onRouteChange: ((_ hadCar: Bool, _ hasCar: Bool) -> Void)?
     var isRunning: Bool { player?.isPlaying == true }
+    var state: String { isRunning ? "running" : interruptedAt != nil ? "interrupted" : wanted ? "stopped by iOS" : "off" }
+    /// Whether another app, such as Spotify, is playing. A change is a hint to ask Spotify right away.
+    var othersPlaying: Bool { AVAudioSession.sharedInstance().isOtherAudioPlaying }
+
     func start() throws {
-        wanted = true
+        wanted = true; lastAttempt = .now
         if observers.isEmpty { observe() }
-        guard !interrupted else { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try session.setActive(true)
         if player == nil {
-            player = try AVAudioPlayer(data: Self.silence())
+            player = try AVAudioPlayer(data: Self.silence)
             player?.numberOfLoops = -1
         }
         guard player?.play() == true else { throw AudioError.failedToStart }
-        event?("Mixed silent audio active")
+        interruptedAt = nil
     }
     func stop() {
-        wanted = false; player?.stop(); player = nil
+        wanted = false; interruptedAt = nil; player?.stop(); player = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }; observers.removeAll()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        interrupted = false
+        try? AVAudioSession.sharedInstance().setActive(false)
     }
-    func recoverIfNeeded() {
-        guard wanted, !interrupted, !isRunning else { return }
-        do { try start() } catch { event?("Audio recovery failed") }
+    /// Called regularly. iOS does not always announce the end of an interruption, so after a while it just tries.
+    func recoverIfNeeded(now: Date) {
+        guard wanted, !isRunning, now.timeIntervalSince(lastAttempt) >= 5 else { return }
+        if let interruptedAt, now.timeIntervalSince(interruptedAt) < 30 { return }
+        do { try start(); onEvent?("Silent audio resumed") } catch { lastAttempt = now }
     }
     private func observe() {
-        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
-            let resume = ((note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0) & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
-            Task { @MainActor in
-                guard let self else { return }
-                self.interrupted = began
-                if began { self.player?.pause(); self.event?("Audio interruption began") }
-                else {
-                    self.event?("Audio interruption ended; resume permission \(resume)")
-                    if resume { self.recoverIfNeeded() }
-                }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+            MainActor.assumeIsolated { self?.interruption(began: began) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let hadCar = previous?.outputs.contains { $0.portType == .carAudio } ?? false
+            let hasCar = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+            MainActor.assumeIsolated {
+                self?.onRouteChange?(hadCar, hasCar)
+                self?.recoverIfNeeded(now: .now)
             }
         })
-        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-            let previousCar = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.contains { $0.portType == .carAudio } ?? false
-            Task { @MainActor in
-                guard let self else { return }
-                let currentCar = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
-                self.event?("Audio route changed")
-                if previousCar && !currentCar { self.carDisconnected?() }
-                else { self.recoverIfNeeded() }
-            }
-        })
-        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                self?.player = nil; self?.event?("Audio services reset"); self?.recoverIfNeeded()
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.player = nil; self?.lastAttempt = .distantPast
+                self?.onEvent?("iOS restarted its audio services"); self?.recoverIfNeeded(now: .now)
             }
         })
     }
-    private static func silence() -> Data {
+    private func interruption(began: Bool) {
+        if began { interruptedAt = .now; onEvent?("Audio interrupted (call, Siri or alarm)") }
+        else { interruptedAt = nil; lastAttempt = .distantPast; onEvent?("Audio interruption ended"); recoverIfNeeded(now: .now) }
+    }
+    /// Ten seconds of 16-bit mono zeros at 8 kHz as a WAV file.
+    private static let silence: Data = {
+        let rate: UInt32 = 8000, size = rate * 2 * 10
         var data = Data()
         func text(_ value: String) { data.append(contentsOf: value.utf8) }
-        func number<T: FixedWidthInteger>(_ value: T) { var little = value.littleEndian; withUnsafeBytes(of: &little) { data.append(contentsOf: $0) } }
-        text("RIFF"); number(UInt32(36 + 16000)); text("WAVEfmt "); number(UInt32(16))
-        number(UInt16(1)); number(UInt16(1)); number(UInt32(8000)); number(UInt32(16000))
-        number(UInt16(2)); number(UInt16(16)); text("data"); number(UInt32(16000))
-        data.append(Data(repeating: 0, count: 16000))
+        func number<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        text("RIFF"); number(36 + size); text("WAVEfmt "); number(UInt32(16))
+        number(UInt16(1)); number(UInt16(1)); number(rate); number(rate * 2)
+        number(UInt16(2)); number(UInt16(16)); text("data"); number(size)
+        data.append(Data(count: Int(size)))
         return data
-    }
+    }()
     enum AudioError: Error { case failedToStart }
 }

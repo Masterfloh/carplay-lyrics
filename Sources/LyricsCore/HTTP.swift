@@ -14,9 +14,9 @@ public struct HTTPResponse: Sendable {
 public protocol HTTPTransport: Sendable { func send(_ request: URLRequest) async throws -> HTTPResponse }
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
-    public init() {
+    public init(timeout: Double = 12) {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 12; config.timeoutIntervalForResource = 20
+        config.timeoutIntervalForRequest = timeout; config.timeoutIntervalForResource = timeout * 1.5
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData; config.urlCache = nil
         session = URLSession(configuration: config)
     }
@@ -30,6 +30,7 @@ public struct URLSessionTransport: HTTPTransport {
             return HTTPResponse(status: http.statusCode, headers: headers, data: data)
         } catch is CancellationError { throw CancellationError() }
         catch let error as APIError { throw error }
+        catch let error as URLError where error.code == .cancelled { throw CancellationError() }
         catch { throw APIError.offline }
     }
 }
@@ -55,7 +56,9 @@ public enum HTTPValidation {
         case 401: throw APIError.unauthorized
         case 403: throw APIError.forbidden
         case 404: throw APIError.notFound
-        case 429, 503:
+        case 429:
+            throw APIError.throttled(until: retryDate(response.headers["retry-after"], now: now))
+        case 503 where response.headers["retry-after"] != nil:
             throw APIError.throttled(until: retryDate(response.headers["retry-after"], now: now))
         default: throw APIError.server(response.status)
         }

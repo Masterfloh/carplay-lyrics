@@ -93,11 +93,58 @@ final class APITests: XCTestCase, @unchecked Sendable {
             if kind == "normal" { XCTAssertEqual(reading.position, 60); XCTAssertEqual(reading.track?.artists, ["Test Artist"]) }
         }
     }
-    func testNothingPlayingAndReadStateFallback() async throws {
-        let http = FakeHTTP([.success(.init(status: 204)), .success(.init(status: 200, data: Data(#"{"item":null}"#.utf8)))])
-        let reading = try await SpotifyClient(http: http).current(token: "test", now: .now)
-        XCTAssertEqual(reading.status, .nothingPlaying)
-        let requests = await http.requests
-        XCTAssertEqual(requests.last?.url?.path, "/v1/me/player")
+    func testNothingPlayingAndEmptyItems() async throws {
+        let answers: [(HTTPResponse, DisplayStatus, Bool)] = [
+            (.init(status: 204), .nothingPlaying, false),
+            (.init(status: 200), .nothingPlaying, false),
+            (.init(status: 200, data: Data(#"{"item":null,"is_playing":false}"#.utf8)), .nothingPlaying, false),
+            // Spotify sends ads without an item. They are playback, so the session must stay alive.
+            (.init(status: 200, data: Data(#"{"item":null,"is_playing":true,"currently_playing_type":"ad"}"#.utf8)), .unsupported, true)]
+        for (response, status, playing) in answers {
+            let http = FakeHTTP([.success(response)])
+            let reading = try await SpotifyClient(http: http).current(token: "test", now: .now)
+            XCTAssertEqual(reading.status, status); XCTAssertEqual(reading.playing, playing); XCTAssertNil(reading.track)
+            let requests = await http.requests
+            XCTAssertEqual(requests.count, 1, "Idle polling must not cost two requests")
+            XCTAssertEqual(requests.first?.url?.absoluteString, "https://api.spotify.com/v1/me/player/currently-playing?additional_types=track,episode")
+            XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test")
+        }
+    }
+    func testBrokenPlaybackJSON() async throws {
+        for body in ["", "{", "[]", #"{"item":{"name":5}}"#] where !body.isEmpty {
+            let http = FakeHTTP([.success(.init(status: 200, data: Data(body.utf8)))])
+            do { _ = try await SpotifyClient(http: http).current(token: "t", now: .now); XCTFail("Expected malformed: \(body)") }
+            catch { XCTAssertEqual(error as? APIError, .malformed) }
+        }
+    }
+    func testServiceUnavailableIsOnlyARateLimitWithRetryAfter() {
+        XCTAssertThrowsError(try HTTPValidation.validate(.init(status: 503), now: .now)) { XCTAssertEqual($0 as? APIError, .server(503)) }
+        for error in [APIError.unauthorized, .forbidden, .notFound, .throttled(until: .now), .server(500), .malformed, .offline, .invalidCallback] {
+            XCTAssertFalse(error.localizedDescription.isEmpty)
+        }
+    }
+    func testRejectedTokenAnswers() async throws {
+        let bad = [(400, "{}", APIError.unauthorized), (200, #"{"access_token":"","expires_in":10,"refresh_token":"r"}"#, .malformed),
+                   (200, #"{"access_token":"a","expires_in":10}"#, .malformed), (200, #"{"access_token":"a","expires_in":-1,"refresh_token":"r"}"#, .malformed),
+                   (500, "", .server(500))]
+        for (status, body, expected) in bad {
+            let store = MemoryStore()
+            let manager = TokenManager(clientID: "c", store: store, http: FakeHTTP([.success(.init(status: status, data: Data(body.utf8)))]))
+            do { try await manager.authorize(code: "c", verifier: "v"); XCTFail("Expected \(expected)") } catch { XCTAssertEqual(error as? APIError, expected) }
+            let saved = try await manager.saved(); XCTAssertNil(saved)
+        }
+    }
+    func testParallelCallersShareOneRefresh() async throws {
+        let http = GateHTTP(), store = MemoryStore()
+        try await store.write(JSONEncoder().encode(TokenSet(access: "old", refresh: "r", expiresAt: .distantPast, clientID: "c")), for: "tokens")
+        let manager = TokenManager(clientID: "c", store: store, http: http)
+        async let first = manager.accessToken()
+        await http.waitForRequests(1)
+        async let second = manager.accessToken()
+        try await Task.sleep(for: .milliseconds(50))
+        await http.release(.init(status: 200, data: Data(#"{"access_token":"new","expires_in":3600}"#.utf8)))
+        let tokens = try await [first, second]
+        XCTAssertEqual(tokens, ["new", "new"])
+        let count = await http.count; XCTAssertEqual(count, 1)
     }
 }

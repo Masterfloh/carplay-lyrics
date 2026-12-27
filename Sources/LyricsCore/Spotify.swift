@@ -82,8 +82,8 @@ public struct PlaybackReading: Sendable {
     }
 }
 private struct SpotifyPayload: Decodable {
-    struct Artist: Decodable { let name: String }
-    struct Album: Decodable { let name: String }
+    struct Artist: Decodable { let name: String? }
+    struct Album: Decodable { let name: String? }
     struct Item: Decodable {
         let id: String?
         let name: String
@@ -101,30 +101,29 @@ private struct SpotifyPayload: Decodable {
     let device: Device?
 }
 public struct SpotifyClient: Sendable {
+    /// Without `additional_types`, Spotify reports podcasts as an empty item.
+    static let endpoint = URL(string: "https://api.spotify.com/v1/me/player/currently-playing?additional_types=track,episode")!
     private let http: any HTTPTransport
     public init(http: any HTTPTransport) { self.http = http }
     public func current(token: String, now: Date) async throws -> PlaybackReading {
-        let first = try await fetch(path: "currently-playing", token: token, now: now)
-        if first.status == .nothingPlaying { return try await fetch(path: "", token: token, now: now) }
-        return first
-    }
-    private func fetch(path: String, token: String, now: Date) async throws -> PlaybackReading {
-        let suffix = path.isEmpty ? "" : "/" + path
-        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/player" + suffix)!)
+        var request = URLRequest(url: Self.endpoint)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let response = try await http.send(request)
         try HTTPValidation.validate(response, now: now)
-        if response.status == 204 { return PlaybackReading(track: nil, position: nil, playing: false, status: .nothingPlaying) }
+        let nothing = PlaybackReading(track: nil, position: nil, playing: false, status: .nothingPlaying)
+        if response.status == 204 || response.data.isEmpty { return nothing }
         let value = try HTTPValidation.decode(SpotifyPayload.self, response: response)
-        guard let item = value.item else { return PlaybackReading(track: nil, position: nil, playing: false, status: .nothingPlaying) }
+        let playing = value.is_playing ?? false
+        // Ads, podcasts and local files still count as playback, so they keep the session alive.
+        let unsupported = PlaybackReading(track: nil, position: nil, playing: playing, status: .unsupported)
+        guard let item = value.item else { return playing ? unsupported : nothing }
         guard value.device?.is_private_session != true, value.currently_playing_type != "ad",
               item.type == nil || item.type == "track", item.is_local != true,
               let id = item.id, let duration = item.duration_ms, duration > 0, duration.isFinite,
-              let progress = value.progress_ms, progress >= 0, progress.isFinite else {
-            return PlaybackReading(track: nil, position: nil, playing: false, status: .unsupported)
-        }
-        return PlaybackReading(track: Track(id: id, title: item.name, artists: item.artists?.map(\.name) ?? [], album: item.album?.name ?? "", duration: duration / 1000),
-                               position: min(duration, progress) / 1000, playing: value.is_playing ?? false, status: .synced)
+              let progress = value.progress_ms, progress >= 0, progress.isFinite else { return unsupported }
+        return PlaybackReading(track: Track(id: id, title: item.name, artists: item.artists?.compactMap(\.name) ?? [],
+                                            album: item.album?.name ?? "", duration: duration / 1000),
+                               position: min(duration, progress) / 1000, playing: playing, status: .synced)
     }
 }

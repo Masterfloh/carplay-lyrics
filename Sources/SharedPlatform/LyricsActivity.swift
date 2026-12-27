@@ -3,10 +3,7 @@ import LyricsCore
 
 struct LyricsActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var title: String
-        var current: String
-        var next: String
-        var status: String
+        var card: CardContent
         var preset: LyricPreset
         var textSize: Double
         var settings: Settings {

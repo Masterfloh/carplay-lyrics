@@ -1,105 +1,100 @@
-import SwiftUI
-import WidgetKit
 import ActivityKit
 import AppIntents
 import LyricsCore
+import SwiftUI
+import WidgetKit
 
 struct WidgetOptions: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Lyrics widget"
-    static let description = IntentDescription("Show your session, or run an independent demonstration when sharing is unavailable.")
-    @Parameter(title: "Independent demo", default: false) var demo: Bool
+    static let description = IntentDescription("Both options are only needed when Diagnostics reports that sharing does not work.")
+    @Parameter(title: "Pairing code", description: "From Diagnostics in the app") var pairing: String?
+    @Parameter(title: "Standalone demo", default: false) var demo: Bool
 }
 struct Entry: TimelineEntry {
     var date: Date
-    var song: SongSnapshot
-    var index: Int?
-    var ended: Bool = false
+    var card: CardContent
+    var settings: Settings
 }
 struct Provider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> Entry { Entry(date: .now, song: .demo(at: .now), index: 0) }
+    func placeholder(in context: Context) -> Entry { Self.sample(settings: Settings()) }
     func snapshot(for configuration: WidgetOptions, in context: Context) async -> Entry {
-        let song = await SharedStorage.shared.loadSnapshot() ?? SongSnapshot(status: .sharingUnavailable)
-        return Entry(date: .now, song: song, index: song.lineIndex(at: .now))
+        let now = Date(), song = await SharedStorage.shared.loadSnapshot()
+        guard !context.isPreview, let song, song.status != .stopped else { return Self.sample(settings: song?.settings ?? Settings()) }
+        return Entry(date: now, card: song.card(at: now), settings: song.settings)
     }
     func timeline(for configuration: WidgetOptions, in context: Context) async -> Timeline<Entry> {
-        let now = Date()
-        let song: SongSnapshot
+        let store = SharedStorage.shared, song: SongSnapshot
         if configuration.demo {
-            // Stable wall-clock start: provider reloads do not restart the independent demo.
-            let start = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / 900) * 900)
-            song = .demo(at: start)
+            // Aligned to the clock, so reloading does not restart the demo.
+            song = .demo(at: Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 900).rounded(.down) * 900))
         } else {
-            song = await WidgetFetch.refreshIfNeeded(SharedStorage.shared.loadSnapshot(), now: now)
+            let http = URLSessionTransport(timeout: 8)
+            let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LyricsCache")
+            let lyrics = LyricsRepository(store: DirectoryStore(directory: cache), client: LRCLIBClient(http: http))
+            let forced = await store.takeRefreshRequest()
+            song = await WidgetRefresher(store: store, http: http, lyrics: lyrics)
+                .refresh(pairing: PairingCode(configuration.pairing ?? ""), forced: forced)
         }
-        let acknowledgement = "\(song.generation.uuidString)|provider requested \(now.ISO8601Format())"
-        try? await SharedStorage.shared.write(Data(acknowledgement.utf8), for: "widget-ack")
-        let schedule = TimelineBuilder.build(song, now: now)
-        return Timeline(entries: schedule.entries.map { Entry(date: $0.date, song: song, index: $0.index, ended: $0.ended) },
-                        policy: .after(schedule.reloadAfter))
+        let now = Date(), schedule = TimelineBuilder.build(song, now: now)
+        await ProviderCall.record(schedule, song: song, now: now, in: store)
+        return Timeline(entries: schedule.entries.map { Entry(date: $0.date, card: song.card(lines: $0.lines, ended: $0.ended), settings: song.settings) },
+                        policy: schedule.reloadAfter.map { .after($0) } ?? .never)
+    }
+    private static func sample(settings: Settings) -> Entry {
+        Entry(date: .now, card: CardContent(title: "Lantern Road", current: "The current line is big", next: "The next line is faded"), settings: settings)
     }
 }
 struct RefreshLyrics: AppIntent {
     static let title: LocalizedStringResource = "Refresh lyrics widget"
+    static let isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        WidgetCenter.shared.reloadTimelines(ofKind: "LyricsWidget")
+        // WidgetKit reloads the widget by itself after its button's intent has finished.
+        await SharedStorage.shared.requestRefresh()
         return .result()
     }
 }
 struct WidgetView: View {
     var entry: Entry
+    @Environment(\.showsWidgetContainerBackground) private var hasBackground
     var body: some View {
-        VStack(spacing: 0) {
-            LyricCard(title: entry.song.track?.title ?? "CarPlay Lyrics",
-                      current: current, next: next,
-                      status: entry.ended ? "Waiting for playback update" : (entry.song.status == .synced ? "" : entry.song.status.message),
-                      settings: entry.song.settings)
-            HStack {
-                Spacer()
-                Button(intent: RefreshLyrics()) { Image(systemName: "arrow.clockwise").frame(width: 44, height: 28) }
-                    .buttonStyle(.plain).accessibilityLabel("Refresh lyrics")
-            }
+        LyricCard(content: entry.card, settings: entry.settings, onWallpaper: !hasBackground) {
+            Button(intent: RefreshLyrics()) {
+                RefreshIcon()
+            }.buttonStyle(.plain).accessibilityLabel("Refresh lyrics")
         }
+        .padding(12)
         .containerBackground(for: .widget) { Color(.systemBackground) }
-    }
-    var current: String {
-        guard !entry.ended, let i = entry.index, entry.song.lines.indices.contains(i) else { return "" }
-        return entry.song.lines[i].text
-    }
-    var next: String {
-        guard !entry.ended, let i = entry.index, entry.song.lines.indices.contains(i + 1) else { return "" }
-        return entry.song.lines[i + 1].text
     }
 }
 struct LyricsWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "LyricsWidget", intent: WidgetOptions.self, provider: Provider()) { WidgetView(entry: $0) }
-            .configurationDisplayName("Lyrics").description("Current and next line. Fast updates depend on iOS scheduling.")
-            .supportedFamilies([.systemSmall]).containerBackgroundRemovable(true)
+            .configurationDisplayName("Lyrics").description("The current and next line of the song playing on Spotify.")
+            .supportedFamilies([.systemSmall]).containerBackgroundRemovable(true).contentMarginsDisabled()
     }
 }
 struct ActivityView: View {
     var context: ActivityViewContext<LyricsActivity>
-    @Environment(\.activityFamily) var family
+    @Environment(\.activityFamily) private var family
+    private var card: CardContent {
+        context.isStale ? CardContent(title: context.state.card.title, status: "Updates paused · open the app") : context.state.card
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if family != .small { Text(context.state.title).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            LyricCard(title: context.state.title, current: context.isStale ? "" : context.state.current,
-                      next: context.isStale ? "" : context.state.next,
-                      status: context.isStale ? "Updates paused · open iPhone" : context.state.status, settings: context.state.settings)
-        }.padding(12)
+        if family == .small { LyricCard(content: card, settings: context.state.settings, onWallpaper: false).padding(10) }
+        else { LyricCard(content: card, settings: context.state.settings, onWallpaper: false).frame(height: 126).padding(14) }
     }
 }
 struct LyricsLiveActivity: Widget {
     var body: some WidgetConfiguration {
-        ActivityConfiguration(for: LyricsActivity.self) { context in ActivityView(context: context) } dynamicIsland: { context in
+        ActivityConfiguration(for: LyricsActivity.self) { ActivityView(context: $0) } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.center) { ActivityView(context: context) }
-            } compactLeading: {
-                Image(systemName: "text.quote")
-            } compactTrailing: {
-                Text(context.isStale ? "Paused" : "Lyrics").font(.caption)
+                DynamicIslandExpandedRegion(.bottom) {
+                    LyricCard(content: context.state.card, settings: context.state.settings, onWallpaper: false).frame(height: 96)
+                }
+            } compactLeading: { Image(systemName: "text.quote") } compactTrailing: {
+                Image(systemName: context.isStale ? "pause.fill" : "waveform")
             } minimal: { Image(systemName: "text.quote") }
-        }.supplementalActivityFamilies([.small, .medium])
+        }.supplementalActivityFamilies([.small])
     }
 }
 @main struct LyricsWidgetsBundle: WidgetBundle {

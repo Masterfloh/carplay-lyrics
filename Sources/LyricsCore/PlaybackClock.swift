@@ -36,7 +36,11 @@ public struct PlaybackClock: Sendable {
         else if oldPosition > sample.track.duration - 10 && measured < 5 { change = .repeated }
         else if abs(oldPosition - measured) > 1.25 { change = .seek }
         else { change = .none }
-        track = sample.track; playing = sample.playing; positionAtAnchor = measured
+        track = sample.track; playing = sample.playing
+        // Reported positions jitter with the network. Following each one exactly makes lines flicker back and forth,
+        // so small corrections are applied gradually and larger ones at once.
+        let smooth = change == .none && sample.playing && abs(oldPosition - measured) < 0.5
+        positionAtAnchor = smooth ? oldPosition + (measured - oldPosition) * 0.3 : measured
         anchor = sample.responseTime; sequence = sample.sequence
         return change
     }
@@ -53,18 +57,36 @@ public struct PlaybackClock: Sendable {
 }
 
 public struct PollPolicy: Codable, Equatable, Sendable {
+    public static let playingInterval = 2.5
+    public static let idleInterval = 6.0
     public private(set) var notBefore: Date = .distantPast
     public private(set) var failures = 0
+    /// Counted apart from lost connections: a tunnel says nothing about the server's health.
+    private var serverFailures = 0
+    /// Set by Retry-After. Nothing on our side may shorten it.
+    public private(set) var serverDeadline: Date = .distantPast
     public init() {}
-    public mutating func success(playing: Bool, now: Date) { failures = 0; notBefore = now.addingTimeInterval(playing ? 2.5 : 10) }
+    /// `remaining` is the playing song's remaining time: the next check then lands just after the song change.
+    public mutating func success(playing: Bool, remaining: Double? = nil, now: Date) {
+        failures = 0; serverFailures = 0
+        var interval = playing ? Self.playingInterval : Self.idleInterval
+        if playing, let remaining, remaining < interval { interval = max(1, remaining + 0.4) }
+        notBefore = now.addingTimeInterval(interval)
+    }
     public mutating func failure(_ error: APIError, now: Date) {
         failures = min(failures + 1, 8)
-        let backoff = min(120, pow(2, Double(failures)))
         switch error {
-        case .throttled(let until): notBefore = max(notBefore, until)
+        case .throttled(let until): serverDeadline = max(serverDeadline, until); notBefore = now
         case .unauthorized, .forbidden: notBefore = now.addingTimeInterval(60)
-        default: notBefore = now.addingTimeInterval(backoff)
+        // Tunnels end suddenly, so a missing network is retried much sooner than a failing server.
+        case .offline: serverFailures = 0; notBefore = now.addingTimeInterval(min(15, pow(2, Double(failures))))
+        default:
+            serverFailures = min(serverFailures + 1, 8)
+            notBefore = now.addingTimeInterval(min(60, pow(2, Double(serverFailures))))
         }
     }
-    public func mayPoll(at now: Date) -> Bool { now >= notBefore }
+    /// Something suggests that playback or the network changed: check now, but never against the server's wish.
+    public mutating func expedite(now: Date) { notBefore = min(notBefore, now) }
+    public var nextPoll: Date { max(notBefore, serverDeadline) }
+    public func mayPoll(at now: Date) -> Bool { now >= nextPoll }
 }

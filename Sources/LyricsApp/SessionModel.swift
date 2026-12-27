@@ -1,211 +1,332 @@
+import Network
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 import WidgetKit
 import LyricsCore
 
-struct CheckResult: Identifiable {
-    var id: String { name }
-    let name: String
-    let passed: Bool
-    let detail: String
-}
-
+/// Connects the engine with iOS: audio, widget, Live Activity and storage. All decisions that can be made without iOS
+/// live in LyricsCore, where they are tested with simulated time.
 @MainActor @Observable final class SessionModel {
+    enum Mode: Equatable { case stopped, demo, spotify }
     static let shared = SessionModel()
+
     var settings = Settings()
-    var song = SongSnapshot()
-    var now = Date()
-    var isRunning = false
-    var isDemo = false
-    var checks: [CheckResult] = []
-    var testing = false
-    var sharing = "Checking…"
-    var lastReload = "Never"
-    var spotifyStatus = "Not connected"
-    var tokenStatus = "Not checked"
-    var liveStatus = "Not started"
-    var events: [String] = []
-    var errorMessage: String?
-    var connecting = false
-    private let audio = SilentAudio()
-    private let live = LiveController()
-    private var loop: Task<Void, Never>?
-    private var lastBeat = Date.distantPast
-    private var sessionStart = Date()
-    private var lastPlayback = Date()
-    private var engine: SessionEngine?
-    private var pollTask: Task<Void, Never>?
-    private var observedReload = -1
-    private var observedStorage = -1
-    private let login = SpotifyLogin()
-    private let http: any HTTPTransport = URLSessionTransport()
-    private var configuredClientID = ""
-    private var tokens: TokenManager?
-    init() {
-        audio.event = { [weak self] in self?.log($0) }
-        audio.carDisconnected = { [weak self] in Task { await self?.stop() } }
+    private(set) var mode = Mode.stopped
+    private(set) var song = SongSnapshot(status: .stopped)
+    private(set) var currentIndex: Int?
+    private(set) var spotifyStatus = "No request yet"
+    private(set) var loggedIn = false
+    private(set) var connecting = false
+    private(set) var liveStatus = "Not started"
+    private(set) var audioStatus = "off"
+    private(set) var lastReload = "Never"
+    private(set) var log = EventLog()
+    private(set) var providerCalls: [ProviderCall] = []
+    private(set) var checks: [SelfTest.Check] = []
+    private(set) var testing = false
+    var message: String?
+    let sharing = SharedStorage.shared.resolution
+    var isRunning: Bool { mode != .stopped }
+
+    @ObservationIgnored private let storage = SharedStorage.shared
+    @ObservationIgnored private let audio = SilentAudio()
+    @ObservationIgnored private let live = LiveController()
+    @ObservationIgnored private let http: any HTTPTransport
+    @ObservationIgnored private let login: SpotifyLogin
+    @ObservationIgnored private let network = NWPathMonitor()
+    @ObservationIgnored private var tokens: TokenManager
+    @ObservationIgnored private var engine: SessionEngine?
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var transition: Task<Void, Never>?
+    @ObservationIgnored private var settingsTask: Task<Void, Never>?
+    @ObservationIgnored private var saved = Settings()
+    @ObservationIgnored private var monitor = SessionMonitor(now: .now)
+    @ObservationIgnored private var gate = ReloadGate()
+    @ObservationIgnored private var seenStorage = -1
+    @ObservationIgnored private var lastSave = Date.distantPast
+    @ObservationIgnored private var othersPlaying = false
+    @ObservationIgnored private var foreground = false
+    @ObservationIgnored private var loading: Task<Void, Never>?
+
+    private init() {
+        var transport: any HTTPTransport = URLSessionTransport(), browser: any LoginBrowser = SystemLoginBrowser()
+        #if DEBUG
+        if TestSupport.usesFakeServices { transport = FakeServices(); browser = FakeBrowser() }
+        #endif
+        http = transport; login = SpotifyLogin(browser: browser)
+        tokens = TokenManager(clientID: "", store: SharedStorage.shared, http: transport)
+        audio.onEvent = { [weak self] in self?.note($0) }
+        audio.onRouteChange = { [weak self] hadCar, hasCar in
+            self?.monitor.routeChanged(hadCar: hadCar, hasCar: hasCar, now: .now)
+            if hadCar != hasCar { self?.note(hasCar ? "CarPlay audio connected" : "CarPlay audio disconnected") }
+        }
+        network.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                self?.note(online ? "Network available" : "No network")
+                if online { await self?.engine?.pollSoon() }
+            }
+        }
+        network.start(queue: .main)
     }
-    var currentIndex: Int? { song.lineIndex(at: now) }
-    var backgroundDuration: String { isRunning ? String(format: "%.0f s session elapsed", now.timeIntervalSince(sessionStart)) : "Inactive" }
+
+    // MARK: Launch
+
+    /// Also awaited by intents, which can run before any window exists.
     func load() async {
-        settings = await SharedStorage.shared.loadSettings()
-        sharing = await SharedStorage.shared.resolution.description
-        tokenStatus = (try? await SharedStorage.shared.read("tokens")) == nil ? "No saved login" : "Saved in Keychain"
-        configureTokens()
+        if loading == nil { loading = Task { await restore() } }
+        await loading?.value
     }
-    private func configureTokens() {
-        if tokens == nil || configuredClientID != settings.clientID {
-            configuredClientID = settings.clientID
-            tokens = TokenManager(clientID: settings.clientID, store: SharedStorage.shared, http: http)
+    private func restore() async {
+        #if DEBUG
+        if TestSupport.resets { await TestSupport.reset(storage) }
+        #endif
+        settings = await storage.loadSettings(); saved = settings
+        if let data = try? await storage.read("event-log"), let old = try? JSONDecoder().decode(EventLog.self, from: data) { log = old }
+        if let beat = UserDefaults.standard.object(forKey: "session-alive") as? Date {
+            note("The last session was cut off after \(beat.ISO8601Format()): iOS or you closed the app")
+            UserDefaults.standard.removeObject(forKey: "session-alive")
         }
-    }
-    func connectSpotify() async {
-        guard !connecting else { return }
-        connecting = true; defer { connecting = false }
-        await saveSettings(); configureTokens()
-        guard let tokens else { return }
-        do {
-            try await login.connect(using: tokens, clientID: settings.clientID)
-            tokenStatus = "Saved in Keychain"; spotifyStatus = "Authorized · start a session"
-        } catch { errorMessage = "Spotify login did not complete. Check the Client ID and registered redirect URI." }
-    }
-    func disconnectSpotify() async {
-        await stop()
-        do { try await tokens?.logout(); tokenStatus = "No saved login"; spotifyStatus = "Disconnected" }
-        catch { errorMessage = "Could not clear saved login" }
-    }
-    func saveSettings() async {
-        settings = settings.validated()
-        do { try await SharedStorage.shared.write(JSONEncoder().encode(settings), for: "settings") }
-        catch { errorMessage = "Settings could not be saved" }
+        tokens = TokenManager(clientID: settings.clientID, store: storage, http: http)
         song.settings = settings
-        if configuredClientID != settings.clientID, isRunning, !isDemo {
-            await stop(); errorMessage = "Client ID changed. Connect Spotify, then start a new session."
-        }
-        configureTokens()
-        await engine?.updateSettings(settings)
-        if !settings.liveActivity { await live.stop() }
-        else if isRunning { live.start(song: song) }
-        if !settings.backgroundAudio { audio.stop() }
-        else if isRunning { do { try audio.start() } catch { log("Background audio unavailable") } }
-        await persistAndReload(reason: "Settings changed")
+        await refreshLogin()
     }
-    func start(demo: Bool) async {
-        await stop()
+    func appeared() async {
         await load()
-        isDemo = demo; isRunning = true; now = .now; sessionStart = now; lastPlayback = now
-        song = demo ? .demo(at: now, settings: settings) : SongSnapshot(status: .loginNeeded, settings: settings)
-        if !demo, let tokens {
-            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LyricsCache")
-            let repository = LyricsRepository(store: DirectoryStore(directory: directory), client: LRCLIBClient(http: http))
-            engine = SessionEngine(settings: settings, tokens: tokens, lyrics: repository, http: http, store: SharedStorage.shared)
-            observedReload = -1; observedStorage = -1
-            await engine?.start()
+        if !isRunning, settings.autoStart, loggedIn { await start(.spotify) } else if !isRunning { await live.stop() }
+        await refreshDiagnostics()
+    }
+    func scene(isActive: Bool) {
+        foreground = isActive
+        if isActive { Task { await engine?.pollSoon(); await refreshDiagnostics() } }
+    }
+
+    // MARK: Session
+
+    /// Runs one change after the other. The user, Shortcuts and the session itself may all ask at the same moment.
+    private func serialized(_ work: @escaping @MainActor () async -> Void) async {
+        let previous = transition
+        let task = Task { await previous?.value; await work() }
+        transition = task
+        await task.value
+    }
+    func start(_ wanted: Mode) async {
+        await load()
+        await serialized { await self.begin(wanted) }
+    }
+    func stop(reason: String) async {
+        await load()
+        await serialized { await self.end(reason: reason) }
+    }
+    private func begin(_ wanted: Mode) async {
+        if wanted == .spotify, mode == .spotify {
+            // CarPlay connected again: keep the session, but revive whatever iOS stopped meanwhile.
+            await engine?.pollSoon(); startAudio(); await live.start(song, now: .now)
+            return
         }
-        if settings.backgroundAudio { do { try audio.start() } catch { log("Audio start failed; foreground and timeline remain available") } }
-        live.start(song: song); liveStatus = live.status
-        await persistAndReload(reason: demo ? "Demo started" : "Session started")
+        if isRunning { await end(reason: "Restarting") }
+        let now = Date()
+        mode = wanted; monitor = SessionMonitor(now: now); gate = ReloadGate(); seenStorage = -1; othersPlaying = audio.othersPlaying
+        note(wanted == .demo ? "Demo started" : "Session started")
+        UserDefaults.standard.set(now, forKey: "session-alive")
+        startAudio()
+        if wanted == .demo { song = .demo(at: now, settings: settings) }
+        else {
+            let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LyricsCache")
+            let engine = SessionEngine(settings: settings, tokens: tokens, lyrics: LyricsRepository(store: DirectoryStore(directory: folder), client: LRCLIBClient(http: http)),
+                                       http: http, store: storage)
+            self.engine = engine
+            await engine.start()
+            song = await engine.view().song
+        }
+        await live.start(song, now: .now)
+        if wanted == .demo { await publish("Demo started") }
+        updateDerived(.now)
         loop = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.tick()
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let pause = await self?.tick() else { return }
+                try? await Task.sleep(for: .seconds(pause))
             }
         }
     }
-    func stop() async {
-        loop?.cancel(); loop = nil; pollTask?.cancel(); pollTask = nil
+    private func end(reason: String) async {
+        guard isRunning else { return }
+        loop?.cancel(); loop = nil
         await engine?.stop(); engine = nil
-        isRunning = false; audio.stop(); await live.stop(); liveStatus = live.status
+        mode = .stopped; audio.stop()
         song = SongSnapshot(status: .stopped, settings: settings)
-        await persistAndReload(reason: "Session stopped")
+        await live.stop()
+        note(reason)
+        UserDefaults.standard.removeObject(forKey: "session-alive")
+        await publish(reason); await saveLog()
+        updateDerived(.now)
     }
-    private func tick() async {
-        now = .now
-        if isDemo {
-            lastPlayback = now
-            if let end = song.endDate, now >= end { song = .demo(at: now, settings: settings); await persistAndReload(reason: "Demo repeated") }
-        } else if let engine {
-            let view = await engine.view()
-            song = view.song; spotifyStatus = view.diagnostic
-            if let confirmed = view.confirmedPlaybackAt { lastPlayback = confirmed }
-            if observedReload != view.reloadRevision {
-                observedReload = view.reloadRevision; observedStorage = view.storageRevision
-                await persistAndReload(reason: "Playback or lyrics changed")
-            } else if observedStorage != view.storageRevision {
-                observedStorage = view.storageRevision
-                do { try await SharedStorage.shared.saveSnapshot(song) } catch { log("Could not refresh shared playback anchor") }
-            }
-            if pollTask == nil, now >= view.nextPoll {
-                pollTask = Task { [weak self] in
-                    await engine.poll()
-                    self?.pollTask = nil
-                }
-            }
-        }
-        if now.timeIntervalSince(lastPlayback) >= 600 { log("Idle timeout"); await stop(); return }
-        await live.update(song: song, now: now); liveStatus = live.status
-        if now.timeIntervalSince(lastBeat) >= 5 {
-            if lastBeat != .distantPast, now.timeIntervalSince(lastBeat) > 10 { log("Heartbeat gap \(Int(now.timeIntervalSince(lastBeat))) s") }
-            lastBeat = now; log("Heartbeat; audio \(audio.isRunning ? "running" : "stopped")")
-            audio.recoverIfNeeded()
-        }
+    private func startAudio() {
+        guard settings.backgroundAudio else { audio.stop(); return }
+        guard !audio.isRunning else { return }
+        do { try audio.start() } catch { note("Silent audio could not start: \(error.localizedDescription)") }
     }
-    func persistAndReload(reason: String) async {
-        do { try await SharedStorage.shared.saveSnapshot(song) }
-        catch { log("Snapshot save failed"); errorMessage = "Widget data could not be saved. Check Diagnostics." }
+
+    /// One turn of the session. Returns the seconds until the next one, or nil when the session is over.
+    private func tick() async -> Double? {
+        let now = Date()
+        let notes = monitor.tick(now: now, audio: audio.state)
+        for line in notes { note(line) }
+        if !notes.isEmpty { UserDefaults.standard.set(now, forKey: "session-alive"); await saveLog() }
+        if let engine {
+            let playing = audio.othersPlaying
+            if playing != othersPlaying { othersPlaying = playing; await engine.pollSoon() }
+            var view = await engine.view()
+            // Both return at once if a request is already running, so a slow server never delays the display.
+            if now >= view.nextPoll { Task { await engine.poll() } }
+            if view.needsLyrics { Task { await engine.fetchLyrics() } }
+            view = await engine.view()
+            guard engine === self.engine else { return nil }
+            if let confirmed = view.confirmedPlaybackAt { monitor.confirmPlayback(at: confirmed) }
+            spotifyStatus = view.diagnostic
+            if view.storageRevision != seenStorage { seenStorage = view.storageRevision; song = view.song }
+            if gate.shouldReload(view, now: now) { await publish(view.song.track?.title == nil ? view.song.status.message : "Song, position or lyrics changed") }
+        } else {
+            monitor.confirmPlayback(at: now)
+            if song.hasEnded(at: now) { song = .demo(at: now, settings: settings); await publish("Demo repeated") }
+        }
+        if now.timeIntervalSince(lastSave) >= WidgetRefresher.appHeartbeat { await save(song.reanchored(at: now), mirror: false) }
+        audio.recoverIfNeeded(now: now)
+        await live.update(song, now: now)
+        updateDerived(now)
+        if let reason = monitor.stopReason(now: now) {
+            Task { await stop(reason: reason.rawValue) }
+            return nil
+        }
+        // Wake exactly for the next line, otherwise once a second in the background to save battery.
+        let next = song.nextChange(after: now).map { $0.timeIntervalSince(.now) + 0.01 } ?? 1
+        return min(foreground ? 0.25 : 1, max(0.05, next))
+    }
+    private func updateDerived(_ now: Date) {
+        let index = song.lineIndex(at: now)
+        if index != currentIndex { currentIndex = index }
+        if live.status != liveStatus { liveStatus = live.status }
+        if audio.state != audioStatus { audioStatus = audio.state }
+    }
+    private func save(_ snapshot: SongSnapshot, mirror: Bool) async {
+        lastSave = .now
+        do { try await storage.saveSnapshot(snapshot, mirror: mirror) } catch { note("Could not save data for the widget: \(error.localizedDescription)") }
+    }
+    private func publish(_ reason: String) async {
+        await save(isRunning ? song.reanchored(at: .now) : song, mirror: true)
         WidgetCenter.shared.reloadTimelines(ofKind: "LyricsWidget")
-        lastReload = Date().ISO8601Format() + " · " + reason
+        lastReload = Date().formatted(date: .omitted, time: .standard) + " · " + reason
     }
-    func log(_ message: String) {
-        events.append(Date().ISO8601Format() + " " + message)
-        if events.count > 240 { events.removeFirst(events.count - 240) }
+
+    // MARK: Settings and login
+
+    /// Saves shortly after the last change, so dragging a slider does not reload the widget for every step.
+    func settingsChanged() {
+        settingsTask?.cancel()
+        settingsTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { await applySettings() }
+        }
     }
-    func selfTest() async {
+    func applySettings() async {
+        await load()
+        await serialized {
+            let new = self.settings.validated()
+            guard new != self.saved else { return }
+            let clientChanged = new.clientID != self.saved.clientID
+            self.saved = new; self.settings = new
+            do { try await self.storage.write(JSONEncoder().encode(new), for: "settings", mirror: true) }
+            catch { self.message = "The settings could not be saved: \(error.localizedDescription)" }
+            if clientChanged {
+                if self.mode == .spotify { await self.end(reason: "Client ID changed") }
+                self.tokens = TokenManager(clientID: new.clientID, store: self.storage, http: self.http)
+                await self.refreshLogin()
+            }
+            self.song.settings = new
+            await self.engine?.updateSettings(new)
+            if self.isRunning {
+                self.startAudio()
+                await self.live.start(self.song, now: .now)
+            }
+            self.updateDerived(.now)
+            // The engine reports its own change; everything else has to be published here.
+            if self.mode != .spotify { await self.publish("Settings changed") }
+        }
+    }
+    private func refreshLogin() async { loggedIn = ((try? await tokens.saved()) ?? nil) != nil }
+    func connectSpotify() async {
+        await applySettings()
+        guard !connecting, !settings.clientID.isEmpty else { return }
+        connecting = true; defer { connecting = false }
+        do {
+            try await login.connect(using: tokens, clientID: settings.clientID)
+            await refreshLogin(); note("Spotify connected")
+            if mode == .spotify { await stop(reason: "Restarting with the new login") }
+            await start(.spotify)
+        } catch { message = Self.loginAdvice(error) }
+    }
+    func disconnectSpotify() async {
+        if mode == .spotify { await stop(reason: "Spotify disconnected") }
+        do { try await tokens.logout() } catch { message = "The saved login could not be removed: \(error.localizedDescription)" }
+        await refreshLogin()
+    }
+    private static func loginAdvice(_ error: any Error) -> String {
+        switch error as? APIError {
+        case .offline: "No network. Try again when you are online."
+        case .forbidden: "Spotify denied access. Check that your account is allowed in the Spotify Developer Dashboard."
+        case .unauthorized: "Spotify rejected the Client ID. Copy it again from the Spotify Developer Dashboard."
+        default: "The Spotify login was not completed. If Spotify showed an error, check the Client ID and that the redirect URI is exactly \(OAuth.redirectURI)."
+        }
+    }
+    /// A second, separate Spotify login for the widget. See `PairingCode`.
+    func createPairingCode() async {
+        await applySettings()
+        guard !connecting, !settings.clientID.isEmpty else { message = "Enter your Client ID in Settings first."; return }
+        connecting = true; defer { connecting = false }
+        do {
+            let own = TokenManager(clientID: settings.clientID, store: MemoryStore(), http: http)
+            try await login.connect(using: own, clientID: settings.clientID)
+            guard let refresh = try await own.saved()?.refresh else { throw APIError.malformed }
+            let code = try PairingCode(clientID: settings.clientID, refresh: refresh, settings: settings).encoded()
+            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: code]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+            message = "The pairing code is on the clipboard for 10 minutes. Hold the Lyrics widget on the Home Screen, tap Edit Widget and paste it. Treat it like a password."
+        } catch { message = Self.loginAdvice(error) }
+    }
+
+    // MARK: Diagnostics
+
+    func note(_ text: String) { log.add(text, at: .now) }
+    private func saveLog() async { try? await storage.write(JSONEncoder().encode(log), for: "event-log") }
+    func refreshDiagnostics() async { providerCalls = await ProviderCall.recent(in: storage) }
+    var monitorSummary: String {
+        isRunning ? "\(monitor.gapCount) gaps, longest \(Int(monitor.longestGap)) s" : "No session"
+    }
+    func runSelfTest() async {
         guard !testing else { return }
-        testing = true; checks = []; defer { testing = false }
-        let resolution = await SharedStorage.shared.resolution
-        checks.append(CheckResult(name: "App Group", passed: resolution.container != nil, detail: resolution.description))
-        do {
-            let data = Data(UUID().uuidString.utf8)
-            try await SharedStorage.shared.write(data, for: "self-test")
-            let read = try await SharedStorage.shared.read("self-test")
-            checks.append(CheckResult(name: "Keychain / storage", passed: read == data, detail: "Read-after-write; this alone does not prove extension access"))
-            try await SharedStorage.shared.write(nil, for: "self-test")
-        } catch { checks.append(CheckResult(name: "Keychain / storage", passed: false, detail: "Storage API failed")) }
-        let ack = (try? await SharedStorage.shared.read("widget-ack")).flatMap { String(data: $0, encoding: .utf8) }
-        checks.append(CheckResult(name: "Widget sharing", passed: ack?.hasPrefix(song.generation.uuidString) == true,
-                                  detail: ack ?? "Add the widget, start demo, wait, then repeat. No extension acknowledgement yet."))
-        for (name, address) in [("Network", "https://accounts.spotify.com/.well-known/openid-configuration"),
-                                ("LRCLIB", "https://lrclib.net/api/search?q=carplaylyrics-selftest-nonexistent-67291")] {
-            do {
-                var request = URLRequest(url: URL(string: address)!)
-                request.timeoutInterval = 10; request.setValue("CarPlayLyrics/0.1 (https://github.com/Masterfloh/carplay-lyrics)", forHTTPHeaderField: "User-Agent")
-                let (_, response) = try await URLSession.shared.data(for: request)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                checks.append(CheckResult(name: name, passed: code == 200, detail: "HTTP \(code)"))
-            } catch { checks.append(CheckResult(name: name, passed: false, detail: "Network unavailable or timeout")) }
-        }
-        checks.append(CheckResult(name: "Spotify login", passed: tokenStatus == "Saved in Keychain", detail: tokenStatus + "; live access checked by playback polling"))
-        let wasRunning = audio.isRunning
-        do {
-            try audio.start()
-            checks.append(CheckResult(name: "Audio", passed: audio.isRunning, detail: "Player start checked; locked-phone survival still requires device test"))
-        } catch { checks.append(CheckResult(name: "Audio", passed: false, detail: "Audio activation failed")) }
-        if !wasRunning { audio.stop() }
-        WidgetCenter.shared.reloadTimelines(ofKind: "LyricsWidget")
-        checks.append(CheckResult(name: "Widget reload", passed: true, detail: "Request submitted; iOS display timing cannot be observed here"))
-        if settings.liveActivity {
-            live.start(song: song)
-            checks.append(CheckResult(name: "Live Activity", passed: live.status.hasPrefix("Active") || live.status.hasPrefix("Existing"), detail: live.status))
-            if !isRunning { await live.stop() }
-        } else { checks.append(CheckResult(name: "Live Activity", passed: false, detail: "Disabled in Settings; widget unaffected")) }
-        liveStatus = live.status
+        testing = true; checks = []
+        defer { testing = false }
+        await load()
+        let wasRunning = isRunning
+        // The checks need a session, because audio and Live Activity only exist within one.
+        if !wasRunning { await start(.demo) }
+        let test = SelfTest(storage: storage, http: http, tokens: tokens, sharing: sharing, settings: settings)
+        for await check in test.run(audio: audio.state, live: liveStatus, liveActive: live.isActive) { checks.append(check) }
+        if !wasRunning { await stop(reason: "Self-test finished") }
+        note("Self-test: \(checks.filter { $0.result == .pass }.count) of \(checks.count) passed")
+        await refreshDiagnostics()
     }
+    /// Contains no tokens, no Client ID and no lyrics.
     var report: String {
-        (["CarPlay Lyrics diagnostics", "OS: \(ProcessInfo.processInfo.operatingSystemVersionString)", sharing,
-          "Spotify: \(spotifyStatus)", "Tokens: \(tokenStatus)", "Status: \(song.status.rawValue)",
-          "Line index: \(currentIndex.map(String.init) ?? "none")", "Reload: \(lastReload)", "Activity: \(liveStatus)", backgroundDuration,
-          "Provider callbacks/acknowledgements are not measurements of actual onscreen render time."]
-         + checks.map { "\($0.passed ? "PASS" : "FAIL") \($0.name): \($0.detail)" } + events).joined(separator: "\n")
+        let device = UIDevice.current
+        var lines = ["CarPlay Lyrics \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "?") · iOS \(device.systemVersion)",
+                     "Storage: \(sharing.description)", "Login: \(loggedIn ? "saved" : "none")", "Spotify: \(spotifyStatus)",
+                     "Mode: \(mode) · lyrics: \(song.status.rawValue) · line \(currentIndex.map { String($0 + 1) } ?? "none") of \(song.lines.count)",
+                     "Settings: \(settings.preset.rawValue), offset \(settings.offset), widget lead \(settings.widgetLead), minimum \(settings.minimumLineDuration), size \(settings.textSize)",
+                     "Audio: \(audioStatus) · Live Activity: \(liveStatus)", "Background: \(monitorSummary)", "Last reload request: \(lastReload)", "", "Self-test"]
+        lines += checks.isEmpty ? ["Not run"] : checks.map { "\($0.result.rawValue) \($0.name): \($0.detail)" }
+        lines += ["", "Widget timeline requests by iOS (not proof of what the car displayed)"] + (providerCalls.isEmpty ? ["None seen"] : providerCalls.map(\.summary))
+        lines += ["", "Events"] + log.entries
+        return lines.joined(separator: "\n")
     }
 }
