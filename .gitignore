@@ -1,0 +1,15 @@
+.build/
+.swiftpm/
+*.xcodeproj/
+DerivedData/
+build/
+artifacts/
+*.xcresult/
+*.ipa
+*.mobileprovision
+*.p12
+*.pem
+.env*
+.DS_Store
+.impeccable/review/
+__pycache__/

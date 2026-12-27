@@ -1,0 +1,123 @@
+name: CarPlayLyrics
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGNING_ALLOWED: NO
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  LyricsCore:
+    type: framework
+    platform: iOS
+    sources: [Sources/LyricsCore]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.core
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  LyricsApp:
+    type: application
+    platform: iOS
+    sources: [Sources/LyricsApp, Sources/SharedPlatform, Sources/SharedUI]
+    dependencies:
+      - target: LyricsCore
+        embed: true
+      - target: LyricsWidgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.personal
+        CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+    info:
+      path: Config/App-Info.plist
+      properties:
+        CFBundleDisplayName: CarPlay Lyrics
+        CFBundleURLTypes:
+          - CFBundleURLName: Spotify authorization
+            CFBundleURLSchemes: [carplay-lyrics-auth]
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [audio]
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        LyricsAppGroup: group.org.carplaylyrics.personal
+        LyricsKeychainSuffix: org.carplaylyrics.shared
+  LyricsWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/LyricsWidgets, Sources/SharedPlatform, Sources/SharedUI]
+    dependencies:
+      - target: LyricsCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.personal.widgets
+        CODE_SIGN_ENTITLEMENTS: Config/Widget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
+    info:
+      path: Config/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: Lyrics
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        LyricsAppGroup: group.org.carplaylyrics.personal
+        LyricsKeychainSuffix: org.carplaylyrics.shared
+  LyricsCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/LyricsCoreTests]
+    dependencies:
+      - target: LyricsCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.coretests
+  LyricsSnapshotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests/LyricsSnapshotTests, Sources/SharedUI]
+    dependencies:
+      - target: LyricsCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.snapshottests
+  LyricsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/LyricsUITests]
+    dependencies:
+      - target: LyricsApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.carplaylyrics.uitests
+        TEST_TARGET_NAME: LyricsApp
+schemes:
+  LyricsApp:
+    build:
+      targets:
+        LyricsApp: all
+        LyricsWidgets: all
+        LyricsCore: all
+    test:
+      gatherCoverageData: true
+      targets: [LyricsCoreTests, LyricsSnapshotTests, LyricsUITests]
+  LyricsCore:
+    build:
+      targets:
+        LyricsCore: all
+    test:
+      gatherCoverageData: true
+      targets: [LyricsCoreTests]
