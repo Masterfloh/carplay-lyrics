@@ -95,6 +95,6 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(app.descendants(matching: .any)["check-" + name].value as? String, "PASS", name)
         }
         reveal(app.buttons["export-report"], in: app); app.buttons["export-report"].tap()
-        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Report copied'")).firstMatch.waitForExistence(timeout: 10))
     }
 }

@@ -77,7 +77,7 @@ struct LyricCard<Accessory: View>: View {
         private func isComplete(_ card: LyricCard) -> Bool { main.text == card.mainText }
         private func isGood(_ card: LyricCard, _ largest: CGFloat) -> Bool {
             // A message such as "Connect Spotify" only has to be complete.
-            isComplete(card) && (card.content.current.isEmpty || main.size >= min(18, max(14, (largest * 0.8).rounded())))
+            isComplete(card) && (card.content.current.isEmpty || main.size >= min(card.content.status.isEmpty ? 18 : 16, max(14, (largest * 0.8).rounded())))
         }
 
         private init(_ card: LyricCard, size: CGSize, largest: CGFloat, showsHeader: Bool, showsNext: Bool) {
@@ -101,7 +101,7 @@ struct LyricCard<Accessory: View>: View {
                 next = fit; free -= fit.height + Self.spacing
             }
             main = TextFitter.fit(card.content.current, width: width, height: free, weight: .bold,
-                                  options: TextFitter.options(from: largest, to: 14, manyRows: showsNext ? 4 : 6))
+                                  options: TextFitter.options(from: largest, to: 14, manyRows: showsNext ? 4 : 8))
             // Whatever the lengths of the two lines: the current one is always clearly bigger.
             if let fit = next, fit.size > main.size - 2 { next = fitNext(from: main.size - 2, height: fit.height) }
         }

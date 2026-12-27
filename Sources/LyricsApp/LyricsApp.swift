@@ -124,7 +124,7 @@ struct SettingsView: View {
 
 struct DiagnosticsView: View {
     @Bindable var model: SessionModel
-    @State private var copied = false
+    @State private var copiedAt: Date?
     var body: some View {
         List {
             Section {
@@ -135,10 +135,12 @@ struct DiagnosticsView: View {
                         Text(check.detail).font(.footnote).foregroundStyle(.secondary)
                     }.accessibilityElement(children: .combine).accessibilityIdentifier("check-\(check.name)").accessibilityValue(check.result.rawValue)
                 }
-                Button(copied ? "Copied" : "Copy Report", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    Task { await model.refreshDiagnostics(); UIPasteboard.general.string = model.report; copied = true; try? await Task.sleep(for: .seconds(2)); copied = false }
+                Button("Copy Report", systemImage: "doc.on.doc") {
+                    Task { await model.refreshDiagnostics(); UIPasteboard.general.string = model.report; copiedAt = .now }
                 }.accessibilityIdentifier("export-report")
-            } footer: { Text("The report contains no login data and no lyrics.") }
+            } footer: {
+                Text((copiedAt.map { "Report copied at \($0.formatted(date: .omitted, time: .standard)). " } ?? "") + "The report contains no login data and no lyrics.")
+            }
             Section("Now") {
                 row("Storage", model.sharing.description)
                 row("Login", model.loggedIn ? "Saved in the Keychain" : "None")
