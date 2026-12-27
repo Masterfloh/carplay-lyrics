@@ -1,75 +1,126 @@
 name: iOS build and test
 on:
   push:
+    branches: [main]
+    paths-ignore: ['docs/**', '*.md']
   workflow_dispatch:
     inputs:
       thorough:
-        description: Run three complete suites and sanitizers
+        description: Three complete runs in a row, sanitizers and many more simulated drives
         type: boolean
         default: false
 permissions:
   contents: read
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.ref }}-${{ inputs.thorough || false }}
   cancel-in-progress: true
+env:
+  THOROUGH: ${{ inputs.thorough || false }}
 jobs:
   core:
+    name: Fast logic tests
     runs-on: ubuntu-latest
     container: swift:6.2.3-noble
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Fast shared-logic tests
+      - run: apt-get update -qq && apt-get install -yqq python3 > /dev/null
+      - name: Test
         run: swift test --enable-code-coverage -Xswiftc -warnings-as-errors --skip DriveTests
-  ios:
+      - name: Require 90 % line coverage
+        run: python3 scripts/check_coverage.py .build/debug/codecov/CarPlayLyrics.json
+  drives:
+    name: Simulated drives
+    runs-on: ubuntu-latest
+    container: swift:6.2.3-noble
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Drive
+        run: |
+          if [ "$THOROUGH" = true ]; then export EXTRA_DRIVES=300; else export EXTRA_DRIVES=20; fi
+          swift test -Xswiftc -warnings-as-errors --filter DriveTests
+  simulator:
+    name: Simulator tests
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Select installed Xcode and simulator
         run: python3 scripts/select_xcode.py
       - name: Generate project
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list xcodegen >/dev/null 2>&1 || brew install --quiet xcodegen
           xcodegen generate
+      - name: Build for testing
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/simulator -enableCodeCoverage YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- > artifacts/build.log 2>&1 \
+            || { grep -E "error:|warning:" artifacts/build.log | sort -u | head -60; exit 1; }
       - name: Boot simulator
         run: |
           xcrun simctl boot "$SIMULATOR_ID" || true
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
-      - name: Simulator suite
-        env:
-          THOROUGH: ${{ inputs.thorough || 'false' }}
+      - name: Test (three times in a row when thorough)
         run: |
-          set -o pipefail
-          count=1
-          if [ "$THOROUGH" = true ]; then count=3; fi
-          for iteration in $(seq 1 "$count"); do
-            xcodebuild test -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build/simulator -resultBundlePath "artifacts/Tests-$iteration.xcresult" -enableCodeCoverage YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- > "artifacts/tests-$iteration.log" 2>&1 || { tail -100 "artifacts/tests-$iteration.log"; exit 1; }
+          count=1; if [ "$THOROUGH" = true ]; then count=3; fi
+          for run in $(seq 1 "$count"); do
+            xcodebuild test-without-building -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+              -derivedDataPath build/simulator -resultBundlePath "artifacts/Tests-$run.xcresult" -enableCodeCoverage YES -parallel-testing-enabled NO > "artifacts/tests-$run.log" 2>&1 \
+              || { grep -E "error:|failed|Restarting" "artifacts/tests-$run.log" | head -60; exit 1; }
+            echo "Run $run:"; grep -E "Executed [0-9]+ tests" "artifacts/tests-$run.log" | tail -1
           done
       - name: Export coverage and screenshots
         if: always()
         run: |
           for result in artifacts/Tests-*.xcresult; do
-            if [ -d "$result" ]; then
-              name=$(basename "$result" .xcresult)
-              xcrun xccov view --report --json "$result" > "artifacts/$name-coverage.json"
-              xcrun xcresulttool export attachments --path "$result" --output-path "artifacts/$name-images"
-            fi
+            [ -d "$result" ] || continue
+            name=$(basename "$result" .xcresult)
+            xcrun xccov view --report "$result" > "artifacts/$name-coverage.txt" || true
+            xcrun xcresulttool export attachments --path "$result" --output-path "artifacts/$name-images" || true
           done
-      - name: Static analysis
-        run: xcodebuild analyze -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination 'generic/platform=iOS' -derivedDataPath build/analysis CODE_SIGNING_ALLOWED=NO > artifacts/analysis.log 2>&1
+          rm -rf artifacts/*.xcresult
       - name: Sanitizers
         if: inputs.thorough
         run: |
           for sanitizer in Address Thread; do
-            xcodebuild test -project CarPlayLyrics.xcodeproj -scheme LyricsCore -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "build/$sanitizer" -resultBundlePath "artifacts/$sanitizer.xcresult" "-enable${sanitizer}Sanitizer" YES CODE_SIGNING_ALLOWED=NO > "artifacts/$sanitizer.log" 2>&1 || { tail -100 "artifacts/$sanitizer.log"; exit 1; }
+            xcodebuild test -project CarPlayLyrics.xcodeproj -scheme LyricsCore -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "build/$sanitizer" \
+              "-enable${sanitizer}Sanitizer" YES CODE_SIGNING_ALLOWED=NO > "artifacts/$sanitizer.log" 2>&1 || { grep -E "error:|failed|SUMMARY" "artifacts/$sanitizer.log" | head -60; exit 1; }
+            echo "$sanitizer:"; grep -E "Executed [0-9]+ tests" "artifacts/$sanitizer.log" | tail -1
           done
-      - name: Device Release build
-        run: xcodebuild build -project CarPlayLyrics.xcodeproj -scheme LyricsApp -configuration Release -destination 'generic/platform=iOS' -sdk iphoneos -derivedDataPath build/device ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > artifacts/device-build.log 2>&1 || { tail -100 artifacts/device-build.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-results
+          path: artifacts/
+          retention-days: 7
+  device:
+    name: Device build and IPA
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select installed Xcode and simulator
+        run: python3 scripts/select_xcode.py
+      - name: Generate project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install --quiet xcodegen
+          xcodegen generate
+      - name: Release build for iPhone
+        run: |
+          xcodebuild build -project CarPlayLyrics.xcodeproj -scheme LyricsApp -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/device \
+            ARCHS=arm64 CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO > artifacts/device-build.log 2>&1 \
+            || { grep -E "error:|warning:" artifacts/device-build.log | sort -u | head -60; exit 1; }
+      - name: Static analysis
+        run: |
+          xcodebuild analyze -project CarPlayLyrics.xcodeproj -scheme LyricsApp -destination 'generic/platform=iOS' -derivedDataPath build/analysis CODE_SIGNING_ALLOWED=NO > artifacts/analysis.log 2>&1 \
+            || { grep -E "error:|warning:" artifacts/analysis.log | sort -u | head -60; exit 1; }
       - name: Package and verify both signing variants
         run: python3 scripts/package_ipa.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-results
+          name: ipa
           path: artifacts/
-          retention-days: 3
+          retention-days: 14
