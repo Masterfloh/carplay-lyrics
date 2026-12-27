@@ -62,12 +62,9 @@ jobs:
         run: |
           xcrun simctl boot "$SIMULATOR_ID" || true
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
-          # A new simulator indexes and migrates for minutes. UI tests during that time only measure the machine's load.
-          for _ in $(seq 1 24); do
-            load=$(sysctl -n vm.loadavg | awk '{print $2}'); echo "Load $load"
-            awk -v load="$load" -v cores="$(sysctl -n hw.ncpu)" 'BEGIN { exit !(load < cores * 1.5) }' && break
-            sleep 10
-          done
+          # A new simulator indexes and migrates in the background. The load average never settles on these
+          # machines, so this is a plain pause.
+          sleep 120
       - name: Test (three times in a row when thorough)
         run: |
           count=1; if [ "$THOROUGH" = true ]; then count=3; fi
