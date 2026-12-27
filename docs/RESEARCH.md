@@ -12,13 +12,17 @@ Checked **2026-12-27**. Status labels: **Documented** = primary documentation/so
 
 **Documented:** Common reload budgets are 40–70 per day; the window is adaptive, not necessarily midnight-to-midnight. Foreground, active audio/navigation, current Now Playing and user-intent cases can be exempt. An exemption is not an exact rendering guarantee. Apple recommends entries about five minutes apart and can coalesce reloads. [Keeping a widget up to date](https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date).
 
-**Assumption:** A five-second default minimum line interval and a bounded 200-entry timeline are experimental resource limits, not documented safe limits. The user can adjust the interval. Preserve an immediate current entry and schedule later selected lines; skip transient lines rather than concatenate many lines into an unreadable card. Cap by scheduling another provider request before the omitted boundary. End-of-track clears old lyrics and requests a new timeline. The system can delay that request. Per-line widget refresh calls would worsen budget pressure and are not used.
+**Reported:** A developer testing one-second entries saw the widget change every two seconds at best, and no updates at all with more than about 400 entries. [Forum thread 733081](https://developer.apple.com/forums/thread/733081). The car-lyrics project independently states "about 2 s apart at best" and that CarPlay switches entries late, so it runs its CarPlay widget early. [Source](https://github.com/ispa21/car-lyrics/blob/main/docs/DEVELOPMENT.md). Other threads report much slower updates, so results vary by iOS version and situation.
+
+**Assumption:** A two-second default minimum line interval and a bounded 200-entry timeline are experimental limits based on these reports, not documented safe limits. The user can adjust the interval. Lines that follow more quickly are merged into one entry instead of being dropped. Cap by scheduling another provider request before the omitted boundary. End-of-track clears old lyrics and requests a new timeline. The system can delay that request. Per-line widget refresh calls would worsen budget pressure and are not used.
 
 ## 3. Live Activities and Dashboard
 
 **Documented:** `.supplementalActivityFamilies([.small, .medium])` and `activityFamily` supply a custom CarPlay/Watch layout. Otherwise compact Dynamic Island views are reused. The system chooses presentation; there is no public API to pin a tile beside a particular navigation app. [Custom activity views](https://developer.apple.com/documentation/activitykit/creating-custom-views-for-live-activities), [CarPlay overview](https://developer.apple.com/carplay/).
 
 **Documented:** Maximum activity life is eight hours, with up to four additional Lock Screen hours. State plus attributes must stay below 4 KB. Activities cannot network themselves; local updates require app execution. Frequent-update configuration does not keep a process alive. [ActivityKit guide](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities).
+
+**Reported:** A reviewer could not get any Live Activity to appear in CarPlay after the release of iOS 26. [MacStories](https://www.macstories.net/stories/carplay-in-ios-26-the-macstories-review/). Buttons in Live Activities do nothing in CarPlay.
 
 **Assumption:** Blitzer.de Pro coexisting with this tile is unverified. Missing tile, denied authorization, dismissal and expiry must leave the widget untouched. Do not silently recreate a user-dismissed activity; explicit Start can try again.
 
@@ -42,6 +46,10 @@ Checked **2026-12-27**. Status labels: **Documented** = primary documentation/so
 
 **Documented:** App Groups require registered groups and matching membership. A non-nil UserDefaults suite alone does not establish cross-process access. [Apple App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups).
 
+**Documented:** Free accounts are limited to three sideloaded apps and ten App IDs per seven days; this app needs two App IDs. [Sideloadly FAQ](https://sideloadly.io/faq.html). The FAQ says nothing about App Groups or Keychain groups.
+
+**Reported:** The signing profile of a free Apple ID allows any Keychain group of the team (`TEAMID.*`), but not App Groups in every tool. [car-lyrics developer notes](https://github.com/ispa21/car-lyrics/blob/main/docs/DEVELOPMENT.md). That project signs with Xcode, so Sideloadly's behavior remains to be measured.
+
 **Reported:** `ispa21/car-lyrics` uses a shared Keychain fallback because free signing cannot be assumed to provide App Groups. `hayds-lyrics` inspects ALTAppGroups, which is not a guarantee of Sideloadly behavior.
 
 **Assumption:** Try group candidates from metadata/provisioning information and verify file read/write. Use a shared Keychain item as fallback, with runtime team-prefix discovery and explicit probe failures. Tokens always remain in Keychain. The extension independently fetches current playback when a valid shared access token is available; host owns token refresh to avoid cross-process refresh rotation races. If all sharing is stripped, show an actionable error and an independently configurable widget demo, never claim that independent networking magically supplies missing credentials.
@@ -58,11 +66,15 @@ Checked **2026-12-27**. Status labels: **Documented** = primary documentation/so
 
 **Documented:** App Remote needs Spotify installed and a physical device; its lifecycle guidance disconnects while inactive and uses app switching. Web API is simpler, read-only, supports another playback device, and needs connectivity. It cannot observe offline seeks/skips. [iOS SDK lifecycle](https://developer.spotify.com/personal/documentation/ios/concepts/application-lifecycle), [iOS SDK](https://developer.spotify.com/personal/documentation/ios).
 
-**Assumption:** Poll every 2.5 seconds while playing, 10 seconds paused, exponential delay on failures, honoring server deadlines across all requests. A quota error remains visible. Retained playback in a tunnel is explicitly estimated and expires at predicted track end.
+**Documented:** Episodes are only reported if the request contains `additional_types=episode`; otherwise `item` is null while `currently_playing_type` says "episode". [Reference](https://developer.spotify.com/personal/documentation/web-api/reference/get-the-users-currently-playing-track).
+
+**Assumption:** Poll every 2.5 seconds while playing, 6 seconds paused and right after a song's predicted end, with growing delays on failures, honoring server deadlines across all requests. A quota error remains visible. Retained playback in a tunnel is explicitly estimated and expires at predicted track end.
 
 ## 8. LRCLIB
 
 **Documented:** Anonymous `/api/get` accepts track/artist and recommended album/duration, with ±2 seconds for precise duration matching. `/api/search` supports structured metadata or `q`; `/api/get/{id}` fetches a selected result. Current docs limit get-duration to 1–3600 seconds. A descriptive User-Agent is required; identified anonymous clients currently get approximately 90 requests/minute/IP, subject to change. Honor 429 and 503 Retry-After; error bodies can be plain text. [LRCLIB API](https://lrclib.net/docs), [plain-text reference](https://lrclib.net/docs.txt).
+
+**Measured 2026-12-27:** A search for the brief's example song returned releases of 204, 227 and 264 seconds with different timings, so the duration decides which record fits. Titles vary in spacing ("U & I" and "U&I").
 
 **Assumption:** Search fallback accepts a small duration tolerance and rejects mismatched live/remix versions. Community records can have missing sync, malformed timestamps, offsets, duplicate timestamps, wrong versions or instrumental flags. Parse defensively, never invent timing from plain lyrics, and cache negative results for six hours rather than forever. Keep a bounded positive cache; no lyrics/audio fixtures from real songs enter git.
 

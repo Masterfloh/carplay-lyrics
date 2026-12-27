@@ -1,4 +1,4 @@
-# Spotify setup — do this while the app is being built
+# Spotify setup
 
 Checked against Spotify's documentation on 2026-12-27. No Mac, payment, Client Secret, or server is required by this app.
 
@@ -13,7 +13,7 @@ Checked against Spotify's documentation on 2026-12-27. No Mac, payment, Client S
 6. Copy the **Client ID** into your own notes. Do not copy the Client Secret. You will paste the Client ID into the iPhone app's Settings after installation, then tap **Connect Spotify**.
 7. Approve only the playback-reading scopes: `user-read-currently-playing` and `user-read-playback-state`.
 
-You can stop after step 5 while development continues. No credential needs to be sent to the developer or committed to GitHub. Demo mode and automated tests require no Spotify account.
+No credential needs to be sent to the developer or committed to GitHub. Demo mode and automated tests require no Spotify account.
 
 If the Dashboard refuses application creation or rejects the custom URI, record the exact message (without credentials). Do not purchase anything. The app will retain demo mode; real account access remains a device/account test. Avoid substituting an unrelated HTTPS callback: the application must receive the authorization response.
 

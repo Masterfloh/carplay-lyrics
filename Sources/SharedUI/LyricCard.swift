@@ -46,7 +46,7 @@ struct LyricCard<Accessory: View>: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    struct Layout {
+    @MainActor struct Layout {
         static var spacing: CGFloat { 5 }
         var header: TextFitter.Fit?
         var main: TextFitter.Fit
