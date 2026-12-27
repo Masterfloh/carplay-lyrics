@@ -20,7 +20,7 @@ public struct Track: Codable, Hashable, Sendable {
 }
 
 public enum DisplayStatus: String, Codable, CaseIterable, Sendable {
-    case synced, paused, instrumental, unsynced, notFound, nothingPlaying, offline, loginNeeded, accessDenied, unsupported, sharingUnavailable, stopped, loading, lyricsUnavailable
+    case synced, paused, instrumental, unsynced, notFound, nothingPlaying, offline, loginNeeded, accessDenied, unsupported, sharingUnavailable, stopped, loading, lyricsUnavailable, limited
     public var message: String {
         switch self {
         case .synced: "Lyrics synced"
@@ -36,6 +36,7 @@ public enum DisplayStatus: String, Codable, CaseIterable, Sendable {
         case .unsupported: "No timed track available"
         case .sharingUnavailable: "Open Diagnostics on iPhone"
         case .stopped: "Session stopped"
+        case .limited: "Spotify limit reached · resumes later"
         case .loading: "Finding lyrics"
         }
     }
@@ -199,7 +200,14 @@ public protocol TimeSource: Sendable { func now() -> Date; func uptime() -> Doub
 public struct SystemTimeSource: TimeSource {
     public init() {}
     public func now() -> Date { Date() }
-    public func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+    public func uptime() -> Double {
+        // `systemUptime` stands still while the phone sleeps, which would put the lyrics behind by that time.
+        #if canImport(Darwin)
+        return Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
+        #else
+        return ProcessInfo.processInfo.systemUptime
+        #endif
+    }
 }
 
 public protocol DataStore: Sendable {

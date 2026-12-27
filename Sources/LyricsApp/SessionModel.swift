@@ -172,7 +172,7 @@ import LyricsCore
     /// One turn of the session. Returns the seconds until the next one, or nil when the session is over.
     private func tick() async -> Double? {
         let now = Date()
-        let notes = monitor.tick(now: now, audio: audio.state)
+        let notes = monitor.tick(now: now, audio: audio.state, hasCar: audio.hasCar, interrupted: audio.isInterrupted)
         for line in notes { note(line) }
         if !notes.isEmpty { UserDefaults.standard.set(now, forKey: "session-alive"); await saveLog() }
         if let engine {

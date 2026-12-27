@@ -13,6 +13,9 @@ import LyricsCore
     var onRouteChange: ((_ hadCar: Bool, _ hasCar: Bool) -> Void)?
     var isRunning: Bool { player?.isPlaying == true }
     var state: String { isRunning ? "running" : interruptedAt != nil ? "interrupted" : wanted ? "stopped by iOS" : "off" }
+    var isInterrupted: Bool { !isRunning && interruptedAt != nil }
+    /// Checked regularly as well, because iOS does not announce every route after a call.
+    var hasCar: Bool { AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio } }
     /// Whether another app, such as Spotify, is playing. A change is a hint to ask Spotify right away.
     var othersPlaying: Bool { AVAudioSession.sharedInstance().isOtherAudioPlaying }
 

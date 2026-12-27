@@ -81,7 +81,7 @@ public struct WidgetRefresher: Sendable {
             if let pairing { fallback.settings = pairing.settings }
             tokens = manager
         }
-        if let policy = await policy(), policy.serverDeadline > now { return fallback }
+        if let policy = await policy(), policy.serverDeadline > now { return Self.limited(fallback, now) }
         do {
             let (reading, started, received) = try await playback(tokens)
             var value = SongSnapshot(status: reading.status, capturedAt: received, settings: fallback.settings, generation: fallback.generation)
@@ -103,6 +103,7 @@ public struct WidgetRefresher: Sendable {
             if case .throttled = failure {
                 var policy = PollPolicy(); policy.failure(failure, now: now)
                 try? await store.write(JSONEncoder().encode(policy), for: "spotify-policy")
+                return Self.limited(fallback, now)
             }
             switch failure {
             case .unauthorized: fallback.status = .loginNeeded
@@ -111,6 +112,11 @@ public struct WidgetRefresher: Sendable {
             }
             return fallback
         }
+    }
+    /// Known lyrics run on to the end of the song; after that the card says why nothing new appears.
+    private static func limited(_ song: SongSnapshot, _ now: Date) -> SongSnapshot {
+        guard song.hasEnded(at: now) || !song.showsLines else { return song }
+        return SongSnapshot(status: .limited, capturedAt: now, settings: song.settings, generation: song.generation)
     }
     private func playback(_ tokens: TokenManager) async throws -> (PlaybackReading, Date, Date) {
         let client = SpotifyClient(http: http)

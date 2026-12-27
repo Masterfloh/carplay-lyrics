@@ -33,7 +33,7 @@ struct NowPlayingView: View {
                         let isCurrent = index == model.currentIndex
                         Text(line.text.isEmpty ? CardContent.pause : line.text)
                             .font(.title2.weight(isCurrent ? .bold : .semibold))
-                            .foregroundStyle(isCurrent ? .primary : .tertiary)
+                            .foregroundStyle(isCurrent ? .primary : .secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .id(index).accessibilityIdentifier(isCurrent ? "current-line" : "line")
                             .accessibilityAddTraits(isCurrent ? .isSelected : [])

@@ -34,14 +34,20 @@ public struct SessionMonitor: Sendable {
     public mutating func routeChanged(hadCar: Bool, hasCar: Bool, now: Date) {
         if hasCar { carLostAt = nil } else if hadCar { carLostAt = carLostAt ?? now }
     }
-    /// Call on every loop turn. Returns lines for the event log.
-    public mutating func tick(now: Date, audio: String) -> [String] {
+    /// Call on every loop turn. An interruption (call, Siri, alarm) stops both countdowns, and so does time during which
+    /// iOS suspended the app: nobody could see then whether music or the car came back. Returns lines for the event log.
+    public mutating func tick(now: Date, audio: String, hasCar: Bool = false, interrupted: Bool = false) -> [String] {
         var notes: [String] = []
         let gap = now.timeIntervalSince(lastTick)
         if gap > Self.gapLimit {
             gapCount += 1; longestGap = max(longestGap, gap)
             notes.append("App did not run for \(Int(gap)) s")
         }
+        if interrupted || gap > Self.gapLimit {
+            lastPlayback = min(now, lastPlayback.addingTimeInterval(gap))
+            carLostAt = carLostAt.map { min(now, $0.addingTimeInterval(gap)) }
+        }
+        if hasCar { carLostAt = nil }
         lastTick = now
         if now.timeIntervalSince(lastHeartbeat) >= Self.heartbeatInterval {
             lastHeartbeat = now

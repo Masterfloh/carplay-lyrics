@@ -94,6 +94,9 @@ final class WidgetRefresherTests: XCTestCase, @unchecked Sendable {
         _ = await refresher(store).refresh(pairing: nil, forced: true); let before = await http.count(Fixture.spotify)
         _ = await refresher(store).refresh(pairing: nil, forced: true); let after = await http.count(Fixture.spotify)
         XCTAssertEqual(before, after, "A tap may not bypass Retry-After")
+        let explained = await refresher(store).refresh(pairing: nil, forced: true); XCTAssertEqual(explained.status, .limited)
+        var ended = song(position: 0); ended.capturedAt = time.now().addingTimeInterval(-3000); try await save(ended, in: store)
+        let over = await refresher(store).refresh(pairing: nil, forced: false); XCTAssertEqual(over.status, .limited, "Not \"Waiting for Spotify\" for hours")
         let engine = Fixture.engine(http, store, time); await engine.start()
         let view = await engine.view(); XCTAssertEqual(view.nextPoll, time.now().addingTimeInterval(500), "The app respects the widget's limit too")
     }

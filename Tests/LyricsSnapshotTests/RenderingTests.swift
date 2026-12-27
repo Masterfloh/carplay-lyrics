@@ -58,15 +58,15 @@ final class RenderingTests: XCTestCase {
             if [.synced, .paused, .offline].contains(status) { song.lines = [.init(time: 0, text: "A paper moon is waiting"), .init(time: 9, text: "By the garden gate")] }
             return (status.rawValue, song.card(lines: song.lines.isEmpty ? nil : 0...0))
         }
-        let columns = 7
+        let columns = 5
         let sheet = VStack(alignment: .leading, spacing: 8) {
-            ForEach(0..<2, id: \.self) { row in
+            ForEach(0..<3, id: \.self) { row in
                 HStack(spacing: 8) {
                     ForEach(states.dropFirst(row * columns).prefix(columns), id: \.0) { state in self.card(state.1, .medium, .carPlay).frame(width: 170, height: 170).clipShape(.rect(cornerRadius: 24)) }
                 }
             }
         }.padding(8).background(Color.gray)
-        _ = try render("sheet-states", sheet, size: CGSize(width: CGFloat(columns) * 178 + 8, height: 2 * 178 + 8))
+        _ = try render("sheet-states", sheet, size: CGSize(width: CGFloat(columns) * 178 + 8, height: 3 * 178 + 8))
     }
     @MainActor func testEveryPresetStateAndRenderingMode() throws {
         for preset in LyricPreset.allCases {

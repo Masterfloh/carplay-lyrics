@@ -1,11 +1,29 @@
-# Interface direction
+# Interface
 
-Mode: Operate. Code-first native application, chosen from the user's concrete brief; no branding interview or paid assets.
+Native and plain: the system font, SF Symbols, `TabView`, `NavigationStack`, `Form`. The phone app follows the system's light and dark appearance; the accent is teal. A state is always written out, never shown by color alone.
 
-Use the system font and SF Symbols. Phone screens follow system light/dark appearance with native TabView, NavigationStack, List and Form. Accent is system teal; statuses always include text. Three tabs: Now Playing, Settings, Diagnostics. Prominent session and demo controls, then current content; errors include recovery.
+## The lyrics card
 
-Car surfaces use primary/secondary foreground styles on removable backgrounds. Current text is semibold/bold, 26 pt by default, scalable from 18–34 pt, with a 0.8 minimum scale. Big shows current only; Medium shows current and next; Compact adds title at 12 pt with current at 22 pt. Spacing 8 pt, content padding 12 pt. Current and next each wrap to two rows. Extremely long strings use a word-boundary excerpt with an ellipsis and full VoiceOver text instead of mid-word clipping; the phone shows the complete line. System rendering controls actual tint and background removal.
+One view, `LyricCard`, draws the widget, the Live Activity, the Lock Screen and the preview in Settings.
 
-Live Activity small shares the car card, medium/Lock Screen adds title; Dynamic Island compact/minimal uses a lyric symbol and short status, expanded shows the card. Do not animate continuously. Respect Reduce Motion. A stale activity must say it is stale rather than claim old lyrics are live.
+```
+Runaway (U & I)          13 pt, faded
+Current line             bold, up to 26 pt (18–34 in Settings), white
+Next line                faded, about 60 % of the current line
+```
 
-Snapshots must cover all presets, states, light/dark and rendering modes using the same view implementations. ImageRenderer snapshots validate layout, not WidgetKit scheduling, actual wallpaper contrast or car distance. Physical tests remain required.
+| Layout | Shows |
+| --- | --- |
+| Big | Current line |
+| Medium (default) | Title, current line, next line |
+| Compact | The same with a smaller current line |
+
+**The current line always wins.** It has to be complete at 18 pt or more. If it is not, the card gives up the title, then the next line, then both, and takes the arrangement that shows the most. "Paused" and "Offline" stand in the title row and are worth more than the next line.
+
+**Text size.** Two rows while the text is large; more rows before it gets smaller than 80 %; never below 14 pt. A line that still does not fit ends with "…" after a whole word. Only a word wider than the card may break. The next line is always at least 2 pt smaller than the current one.
+
+**Color.** Without a background, white text with a soft shadow, because the wallpaper's brightness is unknown. With a background, or when the system tints the widget, the system's primary and secondary colors.
+
+**No animation.** The card changes only when the line does. Scrolling in the app respects Reduce Motion.
+
+A Live Activity that is no longer updated says so instead of showing an old line as current.

@@ -59,7 +59,7 @@ public actor SessionEngine {
         // A rate limit outlives the app; restarting must not bypass it.
         if let data = try? await store.read("spotify-policy"), let saved = try? JSONDecoder().decode(PollPolicy.self, from: data),
            saved.serverDeadline > time.now(), generation == session {
-            policy = saved
+            policy = saved; gate = .limited; diagnostic = APIError.throttled(until: saved.serverDeadline).localizedDescription
         }
         publish()
     }
@@ -102,6 +102,7 @@ public actor SessionEngine {
             switch failure {
             case .unauthorized: gate = .loginNeeded
             case .forbidden: gate = .accessDenied
+            case .throttled where playback.track == nil: gate = .limited
             // One lost request is normal while driving; the local clock carries on unmarked.
             default: offline = policy.failures >= 3 || playback.track == nil
             }

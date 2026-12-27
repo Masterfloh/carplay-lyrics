@@ -110,6 +110,7 @@ final class SessionTests: XCTestCase, @unchecked Sendable {
         let http = FakeHTTP([.success(.init(status: 429, headers: ["Retry-After": "900"]))])
         let engine = Fixture.engine(http, try await Fixture.store(), ManualTime())
         await engine.start(); await engine.poll(); await engine.stop(); await engine.start()
+        let limited = await engine.view(); XCTAssertEqual(limited.song.status, .limited, "Must not look like an endless search for lyrics")
         await engine.pollSoon(); await engine.poll()
         let calls = await http.requests.count; XCTAssertEqual(calls, 1)
         let view = await engine.view(); XCTAssertEqual(view.nextPoll, Date(timeIntervalSince1970: 900))
@@ -249,6 +250,35 @@ final class MonitorTests: XCTestCase {
         XCTAssertNil(monitor.stopReason(now: start.addingTimeInterval(60)))
         monitor.routeChanged(hadCar: true, hasCar: false, now: start.addingTimeInterval(60))
         XCTAssertEqual(monitor.stopReason(now: start.addingTimeInterval(80)), .carPlayDisconnected)
+    }
+    /// During a call iOS takes the car's audio route away and Spotify pauses. Neither may end the session.
+    func testPhoneCallsNeverEndTheSession() {
+        var monitor = SessionMonitor(now: start)
+        monitor.routeChanged(hadCar: true, hasCar: false, now: start)
+        for second in 1...900 {
+            let now = start.addingTimeInterval(Double(second))
+            _ = monitor.tick(now: now, audio: "interrupted", hasCar: false, interrupted: true)
+            XCTAssertNil(monitor.stopReason(now: now), "Second \(second) of the call")
+        }
+        // The call is over and the car is back, even if iOS did not announce the route.
+        for second in 901...960 {
+            let now = start.addingTimeInterval(Double(second))
+            _ = monitor.tick(now: now, audio: "running", hasCar: second > 910); XCTAssertNil(monitor.stopReason(now: now))
+        }
+        // Without the car coming back, the session does end.
+        monitor.routeChanged(hadCar: true, hasCar: false, now: start.addingTimeInterval(960))
+        for second in 961...981 { _ = monitor.tick(now: start.addingTimeInterval(Double(second)), audio: "running") }
+        XCTAssertEqual(monitor.stopReason(now: start.addingTimeInterval(981)), .carPlayDisconnected)
+    }
+    /// iOS may suspend the app for the whole call. On waking it must look around before deciding anything.
+    func testTimeSpentSuspendedIsNotIdleTime() {
+        var monitor = SessionMonitor(now: start)
+        monitor.routeChanged(hadCar: true, hasCar: false, now: start)
+        let awake = start.addingTimeInterval(1200)
+        _ = monitor.tick(now: awake, audio: "running"); XCTAssertNil(monitor.stopReason(now: awake))
+        for second in 1...19 { _ = monitor.tick(now: awake.addingTimeInterval(Double(second)), audio: "running") }
+        XCTAssertNil(monitor.stopReason(now: awake.addingTimeInterval(19)))
+        XCTAssertEqual(monitor.stopReason(now: awake.addingTimeInterval(20)), .carPlayDisconnected)
     }
     func testGapsAndHeartbeats() {
         var monitor = SessionMonitor(now: start), notes: [String] = []

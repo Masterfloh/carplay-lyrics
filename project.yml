@@ -95,7 +95,7 @@ targets:
   LyricsSnapshotTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests/LyricsSnapshotTests, Sources/SharedUI]
+    sources: [Tests/LyricsSnapshotTests, Sources/SharedUI, Sources/SharedPlatform/Sharing.swift]
     dependencies:
       - target: LyricsCore
     settings:

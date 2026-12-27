@@ -69,20 +69,11 @@ struct SharingResolution: Sendable {
     var available: Bool { container != nil || keychainGroup != nil }
     static func resolve() -> SharingResolution {
         let info = Bundle.main.infoDictionary ?? [:]
-        var groups = info["ALTAppGroups"] as? [String] ?? []
-        if let configured = info["LyricsAppGroup"] as? String { groups.append(configured) }
         // The profile is metadata only; access probes, not its claims, decide usability.
-        var profileEntitlements: [String: Any] = [:]
-        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-           let data = try? Data(contentsOf: url),
-           let start = data.range(of: Data("<?xml".utf8)),
-           let finish = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
-           let plist = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<finish.upperBound], format: nil) as? [String: Any] {
-            profileEntitlements = plist["Entitlements"] as? [String: Any] ?? [:]
-            groups += profileEntitlements["com.apple.security.application-groups"] as? [String] ?? []
-        }
+        let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
+        let entitlements = profile.map(SharingCandidates.entitlements(inProfile:)) ?? [:]
         var result = SharingResolution()
-        for id in Array(Set(groups)).sorted() {
+        for id in SharingCandidates.appGroups(info: info, entitlements: entitlements) {
             if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) {
                 let probe = url.appendingPathComponent("probe-\(UUID().uuidString)")
                 do {
@@ -93,16 +84,7 @@ struct SharingResolution: Sendable {
                 } catch { continue }
             }
         }
-        var candidates: [String] = []
-        if let prefix = KeychainStore.teamPrefix() {
-            candidates.append(prefix + ".org.carplaylyrics.shared")
-        }
-        // Simulator builds are signed without a team, so the group has no prefix there.
-        if let suffix = info["LyricsKeychainSuffix"] as? String { candidates.append(suffix) }
-        candidates += (profileEntitlements["keychain-access-groups"] as? [String] ?? []).filter {
-            !$0.contains("*") && $0.contains("shared")
-        }
-        for candidate in Array(Set(candidates)).sorted() {
+        for candidate in SharingCandidates.keychainGroups(teamPrefix: KeychainStore.teamPrefix(), info: info, entitlements: entitlements) {
             let store = KeychainStore(group: candidate)
             let key = "sharing-probe-\(UUID().uuidString)"
             do {
@@ -119,7 +101,8 @@ struct SharingResolution: Sendable {
 /// and as a last resort private storage, so that at least each process on its own keeps working.
 actor SharedStorage: DataStore {
     static let shared = SharedStorage()
-    nonisolated let resolution = SharingResolution.resolve()
+    nonisolated let resolution: SharingResolution
+    init(resolution: SharingResolution = .resolve()) { self.resolution = resolution }
     private static let secrets: Set<String> = ["tokens", "widget-tokens", "widget-origin"]
     private var keychain: KeychainStore { KeychainStore(group: resolution.keychainGroup) }
     private let privateFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Private")
@@ -140,6 +123,8 @@ actor SharedStorage: DataStore {
             if mirror || data == nil { try? keychain.write(data, key: key) }
             return
         }
+        // An earlier write may have ended up in either place, so removing has to cover both.
+        if data == nil { try? keychain.write(nil, key: key); try writeFile(nil, key, in: privateFolder); return }
         do { try keychain.write(data, key: key) } catch { try writeFile(data, key, in: privateFolder) }
     }
     private func readFile(_ key: String, in folder: URL) throws -> Data? {
