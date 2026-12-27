@@ -88,7 +88,7 @@ public enum OAuth {
         return url.url!
     }
     public static func callbackCode(_ url: URL, expectedState: String) throws -> String {
-        guard url.scheme == "carplay-lyrics-auth", url.host == "callback", url.path.isEmpty,
+        guard url.scheme == "carplay-lyrics-auth", url.host == "callback", ["", "/"].contains(url.path),
               url.user == nil, url.password == nil, url.port == nil,
               let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               query.filter({ $0.name == "state" }).count == 1,

@@ -23,6 +23,8 @@ struct LyricCard<Accessory: View>: View {
         return [note, content.title].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    private var mainText: String { content.current.isEmpty ? content.status : content.current }
+
     var body: some View {
         GeometryReader { geometry in
             let layout = Layout(self, size: geometry.size)
@@ -52,29 +54,56 @@ struct LyricCard<Accessory: View>: View {
         var main: TextFitter.Fit
         var next: TextFitter.Fit?
         var reserved: CGFloat
+
+        /// The current line wins. If it does not fit completely at a readable size, first the title makes room, then
+        /// the next line, then both. "Paused" and "Offline" are worth more than the next line.
         init(_ card: LyricCard, size: CGSize) {
+            let compact = card.settings.preset == .compact
+            let largest = CGFloat(card.settings.textSize) - (compact ? 5 : 0)
+            let hasHeader = !card.header.isEmpty
+            let hasNext = card.settings.preset != .big && !card.content.current.isEmpty && !card.content.next.isEmpty
+            let hasNote = !card.content.status.isEmpty
+            let wanted = [(true, true), hasNote ? (true, false) : (false, true), hasNote ? (false, true) : (true, false), (false, false)]
+            var best: Layout?
+            for (header, next) in wanted where (hasHeader || !header) && (hasNext || !next) {
+                let candidate = Layout(card, size: size, largest: largest, showsHeader: header, showsNext: next)
+                guard let known = best else { best = candidate; if candidate.isGood(card, largest) { break }; continue }
+                if candidate.isComplete(card) != known.isComplete(card) ? candidate.isComplete(card) : candidate.main.size > known.main.size
+                    || (!candidate.isComplete(card) && candidate.main.text.count > known.main.text.count) { best = candidate }
+                if candidate.isGood(card, largest) { best = candidate; break }
+            }
+            self = best ?? Layout(card, size: size, largest: largest, showsHeader: false, showsNext: false)
+        }
+        private func isComplete(_ card: LyricCard) -> Bool { main.text == card.mainText }
+        private func isGood(_ card: LyricCard, _ largest: CGFloat) -> Bool {
+            // A message such as "Connect Spotify" only has to be complete.
+            isComplete(card) && (card.content.current.isEmpty || main.size >= min(18, max(14, (largest * 0.8).rounded())))
+        }
+
+        private init(_ card: LyricCard, size: CGSize, largest: CGFloat, showsHeader: Bool, showsNext: Bool) {
             reserved = Accessory.self == EmptyView.self ? 0 : 24
             var free = size.height
-            if !card.header.isEmpty {
+            if showsHeader {
                 let fit = TextFitter.fit(card.header, width: size.width - reserved, height: 18, weight: .medium, options: [.init(size: 13, rows: 1), .init(size: 12, rows: 1)])
                 header = fit; free -= fit.height + Self.spacing
             }
-            let compact = card.settings.preset == .compact
-            let largest = CGFloat(card.settings.textSize) - (compact ? 5 : 0)
             let width = size.width - (header == nil ? reserved : 0)
             guard !card.content.current.isEmpty else {
-                main = TextFitter.fit(card.content.status, width: width, height: free, weight: .bold, options: TextFitter.options(from: min(20, largest), to: 14, manyRows: 4))
+                main = TextFitter.fit(card.mainText, width: width, height: free, weight: .bold, options: TextFitter.options(from: min(20, largest), to: 14, manyRows: 4))
                 return
             }
-            if card.settings.preset != .big, !card.content.next.isEmpty {
-                // The current line matters more: the next one gets at most a third of the space.
-                let small = max(13, (largest * 0.62).rounded())
-                let fit = TextFitter.fit(card.content.next, width: size.width, height: free * 0.36, weight: .medium,
-                                         options: stride(from: small, through: 12, by: -1).map { .init(size: $0, rows: 2) })
+            func fitNext(from first: CGFloat, height: CGFloat) -> TextFitter.Fit {
+                TextFitter.fit(card.content.next, width: size.width, height: height, weight: .medium,
+                               options: stride(from: max(12, first), through: 12, by: -1).map { .init(size: $0, rows: 2) })
+            }
+            if showsNext {
+                let fit = fitNext(from: max(13, (largest * 0.62).rounded()), height: max(16, free * 0.36))
                 next = fit; free -= fit.height + Self.spacing
             }
             main = TextFitter.fit(card.content.current, width: width, height: free, weight: .bold,
-                                  options: TextFitter.options(from: largest, to: 14, manyRows: card.settings.preset == .big ? 6 : 4))
+                                  options: TextFitter.options(from: largest, to: 14, manyRows: showsNext ? 4 : 6))
+            // Whatever the lengths of the two lines: the current one is always clearly bigger.
+            if let fit = next, fit.size > main.size - 2 { next = fitNext(from: main.size - 2, height: fit.height) }
         }
     }
 }

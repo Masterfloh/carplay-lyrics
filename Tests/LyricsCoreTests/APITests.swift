@@ -28,6 +28,7 @@ final class APITests: XCTestCase, @unchecked Sendable {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
         XCTAssertEqual(query.first { $0.name == "scope" }?.value, "user-read-currently-playing user-read-playback-state")
         XCTAssertEqual(try OAuth.callbackCode(URL(string: "carplay-lyrics-auth://callback?state=abc&code=ok")!, expectedState: "abc"), "ok")
+        XCTAssertEqual(try OAuth.callbackCode(URL(string: "carplay-lyrics-auth://callback/?code=ok&state=abc")!, expectedState: "abc"), "ok")
         for input in ["https://callback?state=abc&code=ok", "carplay-lyrics-auth://callback?state=wrong&code=ok", "carplay-lyrics-auth://callback?state=abc&state=abc&code=ok", "carplay-lyrics-auth://callback?state=abc&error=denied", "carplay-lyrics-auth://callback/wrong?state=abc&code=ok"] {
             XCTAssertThrowsError(try OAuth.callbackCode(URL(string: input)!, expectedState: "abc"))
         }

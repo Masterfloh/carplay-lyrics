@@ -79,10 +79,10 @@ final class AppTests: XCTestCase {
         app.segmentedControls["preset"].buttons["Big"].tap()
         let offset = app.steppers["offset"]
         for _ in 0..<5 { offset.buttons["offset-Decrement"].tap() }
-        XCTAssertTrue(app.staticTexts["-0.5 s"].waitForExistence(timeout: 3)); shot(app, "settings")
+        XCTAssertTrue(app.steppers["Lyrics offset, -0.5 s"].waitForExistence(timeout: 3)); shot(app, "settings")
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         app.terminate(); app = launch(["-fake-services"]); tab(app, "Settings")
-        XCTAssertTrue(app.staticTexts["-0.5 s"].waitForExistence(timeout: 5)); XCTAssertTrue(app.segmentedControls["preset"].buttons["Big"].isSelected)
+        XCTAssertTrue(app.steppers["Lyrics offset, -0.5 s"].waitForExistence(timeout: 5)); XCTAssertTrue(app.segmentedControls["preset"].buttons["Big"].isSelected)
     }
     @MainActor func testSelfTestReportsEveryCheck() {
         let app = launch()

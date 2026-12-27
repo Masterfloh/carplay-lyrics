@@ -122,6 +122,7 @@ import LyricsCore
     private func begin(_ wanted: Mode) async {
         if wanted == .spotify, mode == .spotify {
             // CarPlay connected again: keep the session, but revive whatever iOS stopped meanwhile.
+            monitor.confirmPlayback(at: .now)
             await engine?.pollSoon(); startAudio(); await live.start(song, now: .now)
             return
         }
@@ -150,8 +151,8 @@ import LyricsCore
             }
         }
     }
+    /// Also cleans up when nothing runs: iOS may have ended the app earlier and left its Live Activity and widget behind.
     private func end(reason: String) async {
-        guard isRunning else { return }
         loop?.cancel(); loop = nil
         await engine?.stop(); engine = nil
         mode = .stopped; audio.stop()

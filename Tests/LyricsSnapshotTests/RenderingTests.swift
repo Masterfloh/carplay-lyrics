@@ -98,7 +98,7 @@ final class RenderingTests: XCTestCase {
         }
     }
     @MainActor func testCardsFitEverySizeAndTextSize() {
-        for size in [CGSize(width: 146, height: 146), CGSize(width: 131, height: 131), CGSize(width: 134, height: 134), CGSize(width: 220, height: 80), CGSize(width: 344, height: 126)] {
+        for size in [CGSize(width: 146, height: 146), CGSize(width: 131, height: 131), CGSize(width: 134, height: 134), CGSize(width: 220, height: 80), CGSize(width: 160, height: 60), CGSize(width: 344, height: 126)] {
             for preset in LyricPreset.allCases {
                 for textSize in [18.0, 26, 34] {
                     for (name, content) in Self.songs {
@@ -108,7 +108,7 @@ final class RenderingTests: XCTestCase {
                         let height = parts.map(\.height).reduce(0, +) + CGFloat(parts.count - 1) * 5
                         XCTAssertLessThanOrEqual(height, size.height + 1, "\(name) \(preset) \(textSize) \(size)")
                         XCTAssertGreaterThanOrEqual(layout.main.size, 14, "Too small to read while driving")
-                        XCTAssertGreaterThanOrEqual(layout.main.size, layout.next?.size ?? 0, "The current line must dominate")
+                        XCTAssertGreaterThanOrEqual(layout.main.size, (layout.next?.size ?? 0) + 2, "The current line must dominate: \(name) \(preset) \(textSize) \(size)")
                         if preset == .big { XCTAssertNil(layout.next) }
                     }
                 }
@@ -119,6 +119,26 @@ final class RenderingTests: XCTestCase {
         // A line of average length has to be readable at arm's length: that needs at least 18 points here.
         let layout = LyricCard<RefreshIcon>.Layout(LyricCard(content: Self.songs[1].1, settings: Settings(), onWallpaper: true) { RefreshIcon() }, size: CGSize(width: 146, height: 146))
         XCTAssertGreaterThanOrEqual(layout.main.size, 18); XCTAssertEqual(layout.main.text, Self.songs[1].1.current); XCTAssertNotNil(layout.next)
+    }
+    /// On a low Dashboard card the title and the next line used to push most of the current line out.
+    @MainActor func testCurrentLineWinsOnTightCards() {
+        func layout(_ index: Int, _ preset: LyricPreset, _ size: CGSize) -> LyricCard<EmptyView>.Layout {
+            var settings = Settings(); settings.preset = preset
+            return .init(LyricCard(content: Self.songs[index].1, settings: settings, onWallpaper: false), size: size)
+        }
+        for preset in LyricPreset.allCases {
+            for size in [CGSize(width: 160, height: 60), CGSize(width: 220, height: 80), CGSize(width: 340, height: 96), CGSize(width: 146, height: 146)] {
+                for index in [0, 1, 3, 6, 7, 8] {
+                    XCTAssertEqual(layout(index, preset, size).main.text, Self.songs[index].1.current, "\(preset) \(size)")
+                }
+            }
+            // A very long line is still complete on the widget; only there the next line gives way.
+            XCTAssertEqual(layout(2, preset, CGSize(width: 146, height: 146)).main.text, Self.songs[2].1.current)
+            // A word wider than the card breaks, but nothing after it gets lost.
+            XCTAssertEqual(layout(4, preset, CGSize(width: 146, height: 146)).main.text, Self.songs[4].1.current)
+        }
+        XCTAssertNotNil(layout(8, .medium, CGSize(width: 160, height: 60)).header, "\"Paused\" is worth more than the next line")
+        XCTAssertNotNil(layout(1, .medium, CGSize(width: 340, height: 96)).next)
     }
     func testFitterKeepsWordsWhole() {
         let options = TextFitter.options(from: 26, to: 14, manyRows: 4)

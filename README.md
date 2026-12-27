@@ -57,7 +57,7 @@ Without them, opening the app also starts a session. A session ends 20 seconds a
 | "Open Diagnostics on iPhone" on the widget | Run the self-test. If sharing fails, use **Create Pairing Code** in Diagnostics. |
 | "Connect Spotify on iPhone" | The login expired or was revoked. Connect again in Settings. |
 | "No synced lyrics" | LRCLIB has only plain text for this song. The app does not invent timings. |
-| "Offline · estimated" | No connection. The lines keep running on the phone's clock until the song ends. |
+| "Offline" | No connection. The lines keep running on the phone's clock until the song ends. |
 
 **Copy Report** in Diagnostics collects everything needed to analyse a problem. It contains no login data.
 

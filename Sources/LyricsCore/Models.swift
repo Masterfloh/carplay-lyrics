@@ -29,7 +29,7 @@ public enum DisplayStatus: String, Codable, CaseIterable, Sendable {
         case .unsynced: "No synced lyrics"
         case .notFound: "Lyrics not found"
         case .nothingPlaying: "Nothing playing"
-        case .offline: "Offline · estimated"
+        case .offline: "Offline"
         case .loginNeeded: "Connect Spotify on iPhone"
         case .accessDenied: "Spotify denied access"
         case .lyricsUnavailable: "Lyrics service unavailable"

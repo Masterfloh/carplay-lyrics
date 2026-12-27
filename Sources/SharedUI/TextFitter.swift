@@ -21,11 +21,18 @@ enum TextFitter {
             if let fit = measure(source, usable, height, weight, option) { return fit }
         }
         let last = options.last ?? Option(size: 14, rows: 2)
+        // A word wider than the card has to break anyway. Then showing the whole line comes before cutting it.
+        let breaks = hasWideWord(source, usable, [.font: UIFont.systemFont(ofSize: last.size, weight: weight)])
+        if breaks {
+            for option in options {
+                if let fit = measure(source, usable, height, weight, option, breaksWords: true) { return fit }
+            }
+        }
         var words = source.split(separator: " ")
         while words.count > 1 {
             words.removeLast()
             let shortened = words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,;:-/")) + "…"
-            if let fit = measure(shortened, usable, height, weight, last) { return fit }
+            if let fit = measure(shortened, usable, height, weight, last, breaksWords: breaks) { return fit }
         }
         // One endless word, or a script without spaces: there is no word boundary left to respect.
         var characters = String(words.first ?? "")
@@ -39,17 +46,17 @@ enum TextFitter {
                                 breaksWords: Bool = false) -> Fit? {
         let font = UIFont.systemFont(ofSize: option.size, weight: weight)
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        if !breaksWords {
-            let tooWide = text.split(separator: " ").contains { word in
-                !word.unicodeScalars.contains(where: breaksAnywhere) && (String(word) as NSString).size(withAttributes: attributes).width > width
-            }
-            if tooWide { return nil }
-        }
+        if !breaksWords, hasWideWord(text, width, attributes) { return nil }
         let bounds = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                                                      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
         let rows = max(1, Int((bounds.height / font.lineHeight).rounded()))
         guard rows <= option.rows, bounds.height <= height + 0.5 else { return nil }
         return Fit(text: text, size: option.size, rows: rows, height: ceil(bounds.height))
+    }
+    private static func hasWideWord(_ text: String, _ width: CGFloat, _ attributes: [NSAttributedString.Key: Any]) -> Bool {
+        text.split(separator: " ").contains { word in
+            !word.unicodeScalars.contains(where: breaksAnywhere) && (String(word) as NSString).size(withAttributes: attributes).width > width
+        }
     }
     /// Chinese, Japanese, Korean and Thai wrap between characters.
     private static func breaksAnywhere(_ scalar: Unicode.Scalar) -> Bool {

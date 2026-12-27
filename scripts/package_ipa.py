@@ -36,7 +36,10 @@ for variant in ['FreeSigning', 'AppGroups']:
             if bundle != app:
                 assert bundle_id.startswith(app_info['CFBundleIdentifier'] + '.')
                 assert info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension'
+            assert info['UIDeviceFamily'] == [1], info['UIDeviceFamily']
+            assert (info['CFBundleShortVersionString'], info['CFBundleVersion']) == (app_info['CFBundleShortVersionString'], app_info['CFBundleVersion'])
             binary = bundle / info['CFBundleExecutable']
+            assert b'fake-services' not in binary.read_bytes(), 'Test code in a Release build'
             architecture = run('lipo', '-archs', str(binary))
             assert architecture == 'arm64', architecture
             entitlements = {
